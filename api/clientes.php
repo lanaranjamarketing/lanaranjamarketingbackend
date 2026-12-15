@@ -1,5 +1,5 @@
 <?php
-require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/db.php';
 
 $method = $_SERVER['REQUEST_METHOD'];
 
@@ -16,7 +16,7 @@ if ($method === 'POST') {
     $empresa   = trim($data['empresa'] ?? '');
     $email     = trim($data['email'] ?? '');
     $telefono  = trim($data['telefono'] ?? '');
-    $direccion = trim($data['direccion'] ?? ''); // Dirección de facturación
+    $direccion = trim($data['direccion'] ?? '');
     $password  = $data['password'] ?? 'Naranja2026!';
 
     if (empty($nombre) || empty($email) || empty($telefono) || empty($direccion)) {
@@ -42,13 +42,10 @@ if ($method === 'POST') {
         ]);
 
         http_response_code(201);
-        echo json_encode([
-            "id" => $pdo->lastInsertId(),
-            "mensaje" => "Cliente registrado correctamente"
-        ]);
+        echo json_encode(["id" => $pdo->lastInsertId(), "mensaje" => "Cliente registrado correctamente"]);
     } catch (PDOException $e) {
         http_response_code(400);
-        echo json_encode(["error" => "No se pudo registrar el cliente (¿correo duplicado?): " . $e->getMessage()]);
+        echo json_encode(["error" => "No se pudo registrar el cliente: " . $e->getMessage()]);
     }
     exit();
 }

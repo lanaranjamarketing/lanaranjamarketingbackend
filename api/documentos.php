@@ -1,138 +1,120 @@
 <?php
-require_once 'config.php';
+require_once __DIR__ . '/db.php';
 
 $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method === 'GET') {
-    $usuarioId = isset($_GET['usuario_id']) ? intval($_GET['usuario_id']) : 0;
-    $tipo = $_GET['tipo'] ?? null;
+    $usuarioId = $_GET['usuario_id'] ?? null;
+    $tipo      = $_GET['tipo'] ?? null;
 
-    if ($usuarioId <= 0) {
-        http_response_code(400);
-        echo json_encode(["error" => "ID de usuario inválido"]);
-        exit;
+    $where = [];
+    $params = [];
+
+    if ($usuarioId) {
+        $where[] = "d.usuario_id = :uid";
+        $params[':uid'] = $usuarioId;
+    }
+    if ($tipo) {
+        $where[] = "d.tipo = :tipo";
+        $params[':tipo'] = $tipo;
     }
 
     $sql = "
-        SELECT d.*, u.nombre AS cliente_nombre, u.empresa AS cliente_empresa, u.email AS cliente_email
+        SELECT d.*, u.nombre AS cliente_nombre, u.email AS cliente_email,
+               u.telefono AS cliente_telefono, u.direccion AS direccion_facturacion
         FROM documentos d
         INNER JOIN usuarios u ON u.id = d.usuario_id
-        WHERE d.usuario_id = :usuario_id
     ";
-    $params = ['usuario_id' => $usuarioId];
-
-    if ($tipo === 'factura' || $tipo === 'presupuesto') {
-        $sql .= " AND d.tipo = :tipo";
-        $params['tipo'] = $tipo;
+    if (!empty($where)) {
+        $sql .= " WHERE " . implode(" AND ", $where);
     }
-
     $sql .= " ORDER BY d.id DESC";
+
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
-    $documentos = $stmt->fetchAll();
-
-    $stmtItems = $pdo->prepare("SELECT * FROM documento_items WHERE documento_id = :doc_id");
-    foreach ($documentos as &$doc) {
-        $stmtItems->execute(['doc_id' => $doc['id']]);
-        $doc['items'] = $stmtItems->fetchAll();
-    }
-
-    echo json_encode($documentos);
-    exit;
+    echo json_encode($stmt->fetchAll());
+    exit();
 }
 
 if ($method === 'POST') {
-    $input = json_decode(file_get_contents("php://input"), true);
+    $data = json_decode(file_get_contents("php://input"), true);
 
-    $usuarioId         = intval($input['usuario_id'] ?? 0);
-    $tipo              = $input['tipo'] ?? 'factura';
-    $numeroCorrelativo = trim($input['numero_correlativo'] ?? '');
-    $estado            = $input['estado'] ?? 'Pendiente';
-    $subtotal          = floatval($input['subtotal'] ?? 0);
-    $impuesto          = floatval($input['impuesto'] ?? 0);
-    $total             = floatval($input['total'] ?? 0);
-    $notas             = $input['notas'] ?? '';
-    $fechaEmision      = $input['fecha_emision'] ?? date('Y-m-d');
-    $fechaVencimiento  = $input['fecha_vencimiento'] ?? null;
-    $items             = $input['items'] ?? [];
+    $usuarioId = (int)($data['usuario_id'] ?? 0);
+    $titulo    = trim($data['titulo'] ?? 'Presupuesto');
+    $tipo      = $data['tipo'] ?? 'presupuesto';
+    $estado    = $data['estado'] ?? 'pendiente';
+    $items     = $data['items'] ?? [];
 
-    if ($usuarioId <= 0 || empty($numeroCorrelativo) || empty($items)) {
+    if ($usuarioId <= 0) {
         http_response_code(400);
-        echo json_encode(["error" => "Datos incompletos para generar el documento"]);
-        exit;
+        echo json_encode(["error" => "Debes asociar un cliente al presupuesto."]);
+        exit();
+    }
+
+    $stmtCliente = $pdo->prepare("SELECT id, nombre, email, telefono, direccion FROM usuarios WHERE id = :id");
+    $stmtCliente->execute([':id' => $usuarioId]);
+    $cliente = $stmtCliente->fetch();
+
+    if (!$cliente) {
+        http_response_code(404);
+        echo json_encode(["error" => "El cliente seleccionado no existe."]);
+        exit();
+    }
+
+    $total = 0.0;
+    foreach ($items as $item) {
+        $cant = (float)($item['cantidad'] ?? 1);
+        $precio = (float)($item['precio_unitario'] ?? 0);
+        $total += ($cant * $precio);
     }
 
     try {
         $pdo->beginTransaction();
 
-        $stmt = $pdo->prepare("
-            INSERT INTO documentos
-            (usuario_id, tipo, numero_correlativo, estado, subtotal, impuesto, total, notas, fecha_emision, fecha_vencimiento)
-            VALUES
-            (:usuario_id, :tipo, :numero_correlativo, :estado, :subtotal, :impuesto, :total, :notas, :fecha_emision, :fecha_vencimiento)
+        $stmtDoc = $pdo->prepare("
+            INSERT INTO documentos (usuario_id, tipo, titulo, total, estado, creado_en)
+            VALUES (:uid, :tipo, :titulo, :total, :estado, NOW())
         ");
-        $stmt->execute([
-            'usuario_id'         => $usuarioId,
-            'tipo'               => $tipo,
-            'numero_correlativo' => $numeroCorrelativo,
-            'estado'             => $estado,
-            'subtotal'           => $subtotal,
-            'impuesto'           => $impuesto,
-            'total'              => $total,
-            'notas'              => $notas,
-            'fecha_emision'      => $fechaEmision,
-            'fecha_vencimiento'  => $fechaVencimiento
+        $stmtDoc->execute([
+            ':uid'    => $usuarioId,
+            ':tipo'   => $tipo,
+            ':titulo' => $titulo,
+            ':total'  => $total,
+            ':estado' => $estado,
         ]);
 
-        $documentoId = $pdo->lastInsertId();
+        $docId = $pdo->lastInsertId();
 
-        $stmtItem = $pdo->prepare("
-            INSERT INTO documento_items (documento_id, descripcion, cantidad, precio_unitario, total_linea)
-            VALUES (:documento_id, :descripcion, :cantidad, :precio_unitario, :total_linea)
-        ");
-
-        foreach ($items as $item) {
-            $cant = intval($item['cantidad'] ?? 1);
-            $precio = floatval($item['precio_unitario'] ?? 0);
-            $stmtItem->execute([
-                'documento_id'    => $documentoId,
-                'descripcion'     => trim($item['descripcion']),
-                'cantidad'        => $cant,
-                'precio_unitario' => $precio,
-                'total_linea'     => $cant * $precio
-            ]);
+        if (!empty($items)) {
+            $stmtItem = $pdo->prepare("
+                INSERT INTO documento_items (documento_id, descripcion, cantidad, precio_unitario, subtotal)
+                VALUES (:doc_id, :desc, :cant, :precio, :sub)
+            ");
+            foreach ($items as $item) {
+                $cant = (float)($item['cantidad'] ?? 1);
+                $precio = (float)($item['precio_unitario'] ?? 0);
+                $stmtItem->execute([
+                    ':doc_id' => $docId,
+                    ':desc'   => trim($item['descripcion'] ?? ''),
+                    ':cant'   => $cant,
+                    ':precio' => $precio,
+                    ':sub'    => $cant * $precio,
+                ]);
+            }
         }
 
         $pdo->commit();
-
-        // Recuperar el documento completo recién insertado
-        $stmtGet = $pdo->prepare("
-            SELECT d.*, u.nombre AS cliente_nombre, u.empresa AS cliente_empresa, u.email AS cliente_email
-            FROM documentos d
-            INNER JOIN usuarios u ON u.id = d.usuario_id
-            WHERE d.id = :id
-        ");
-        $stmtGet->execute(['id' => $documentoId]);
-        $docCreado = $stmtGet->fetch();
-
-        $stmtItems = $pdo->prepare("SELECT * FROM documento_items WHERE documento_id = :doc_id");
-        $stmtItems->execute(['doc_id' => $documentoId]);
-        $docCreado['items'] = $stmtItems->fetchAll();
-
         http_response_code(201);
         echo json_encode([
-            "success" => true,
-            "documento" => $docCreado
+            "id" => $docId,
+            "cliente" => $cliente,
+            "total" => $total,
+            "mensaje" => "Documento guardado correctamente"
         ]);
     } catch (Exception $e) {
         $pdo->rollBack();
         http_response_code(500);
-        echo json_encode([
-            "error" => "Error al registrar el documento: " . $e->getMessage()
-        ]);
+        echo json_encode(["error" => "Error al guardar documento: " . $e->getMessage()]);
     }
-    exit;
+    exit();
 }
-
-http_response_code(405);
-echo json_encode(["error" => "Método no permitido"]);

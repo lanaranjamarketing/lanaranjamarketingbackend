@@ -1,8 +1,7 @@
 <?php
-require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/db.php';
 
 $method = $_SERVER['REQUEST_METHOD'];
-
 $tiposPermitidos = ['Hosting', 'VPS', 'Servidor Dedicado', 'Cloud Hosting', 'Dominios'];
 $modalidadesPermitidas = ['unico', 'periodico', 'inicial_y_periodico'];
 
@@ -50,15 +49,9 @@ if ($method === 'POST') {
         exit();
     }
 
-    if (!in_array($tipoServicio, $tiposPermitidos, true)) {
+    if (!in_array($tipoServicio, $tiposPermitidos, true) || !in_array($modalidadPago, $modalidadesPermitidas, true)) {
         http_response_code(400);
-        echo json_encode(["error" => "Tipo de servicio inválido."]);
-        exit();
-    }
-
-    if (!in_array($modalidadPago, $modalidadesPermitidas, true)) {
-        http_response_code(400);
-        echo json_encode(["error" => "Modalidad de pago inválida."]);
+        echo json_encode(["error" => "Tipo de servicio o modalidad de pago inválida."]);
         exit();
     }
 
@@ -92,10 +85,9 @@ if ($method === 'POST') {
     exit();
 }
 
-// Activar o desactivar servicio
 if ($method === 'PATCH' || $method === 'PUT') {
     $data = json_decode(file_get_contents("php://input"), true);
-    $id     = (int)($data['id'] ?? $_GET['id'] ?? 0);
+    $id     = (int)($data['id'] ?? 0);
     $activo = isset($data['activo']) ? (int)$data['activo'] : 0;
 
     if ($id <= 0) {
@@ -107,6 +99,6 @@ if ($method === 'PATCH' || $method === 'PUT') {
     $stmt = $pdo->prepare("UPDATE servicios_activos SET activo = :activo WHERE id = :id");
     $stmt->execute([':activo' => $activo, ':id' => $id]);
 
-    echo json_encode(["mensaje" => "Estado del servicio actualizado", "activo" => $activo]);
+    echo json_encode(["mensaje" => "Estado actualizado", "activo" => $activo]);
     exit();
 }

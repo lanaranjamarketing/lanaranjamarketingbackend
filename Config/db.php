@@ -21,6 +21,6 @@ try {
     ]);
 } catch (PDOException $e) {
     http_response_code(500);
-    echo json_encode(["error" => "Error de conexión a la base de datos: " . $e->getMessage()]);
+    echo json_encode(["error" => "Error de conexión BD: " . $e->getMessage()]);
     exit();
 }
