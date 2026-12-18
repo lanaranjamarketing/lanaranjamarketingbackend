@@ -1,281 +1,324 @@
 <?php
 header("Access-Control-Allow-Origin: *");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With");
+header("Access-Control-Allow-Headers: Content-Type, Authorization");
 header("Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS");
 header("Content-Type: application/json; charset=UTF-8");
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
-    exit();
+    exit;
 }
 
-$host = getenv('DB_HOST') ?: 'base_de_datos';
+$host = getenv('DB_HOST') ?: 'nuevoproyecto_base_de_datos';
 $db   = getenv('DB_NAME') ?: 'naranja_dashboard';
-$user = getenv('DB_USER') ?: 'root';
-$pass = getenv('DB_PASS') ?: '';
+$user = getenv('DB_USER') ?: 'oefresca';
+$pass = getenv('DB_PASS') ?: 'Oefs18009147$';
 
 try {
     $pdo = new PDO("mysql:host=$host;dbname=$db;charset=utf8mb4", $user, $pass, [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
     ]);
 } catch (PDOException $e) {
     http_response_code(500);
-    echo json_encode(["error" => "Error BD: " . $e->getMessage()]);
-    exit();
+    echo json_encode(["error" => "Error de conexión a la base de datos"]);
+    exit;
 }
 
 $recurso = $_GET['recurso'] ?? '';
 $method  = $_SERVER['REQUEST_METHOD'];
-$input   = json_decode(file_get_contents("php://input"), true) ?: [];
+$id      = isset($_GET['id']) ? (int)$_GET['id'] : null;
+$input   = json_decode(file_get_contents("php://input"), true) ?? [];
 
-try {
-    // 1. CLIENTES
-    if ($recurso === 'clientes') {
-        if ($method === 'GET') {
-            $stmt = $pdo->query("SELECT id, nombre, empresa, email, telefono, direccion, rol, activo FROM usuarios WHERE rol = 'cliente' ORDER BY id DESC");
-            echo json_encode($stmt->fetchAll());
-            exit();
-        }
-        if ($method === 'POST') {
-            $nombre    = trim($input['nombre'] ?? '');
-            $empresa   = trim($input['empresa'] ?? '');
-            $email     = trim($input['email'] ?? '');
-            $telefono  = trim($input['telefono'] ?? '');
-            $direccion = trim($input['direccion'] ?? '');
-            $password  = $input['password'] ?? 'Naranja2026!';
-
-            if ($nombre === '' || $email === '' || $telefono === '' || $direccion === '') {
-                http_response_code(400);
-                echo json_encode(["error" => "Nombre, email, teléfono y dirección de facturación son obligatorios."]);
-                exit();
-            }
-
-            $stmt = $pdo->prepare("INSERT INTO usuarios (nombre, empresa, email, password_hash, rol, telefono, direccion, activo, creado_en) VALUES (?, ?, ?, ?, 'cliente', ?, ?, 1, NOW())");
-            $stmt->execute([$nombre, $empresa, $email, password_hash($password, PASSWORD_BCRYPT), $telefono, $direccion]);
-            http_response_code(200);
-            echo json_encode(["id" => $pdo->lastInsertId(), "ok" => true]);
-            exit();
-        }
-        if ($method === 'PUT') {
-            $id        = intval($_GET['id'] ?? $input['id'] ?? 0);
-            $nombre    = trim($input['nombre'] ?? '');
-            $empresa   = trim($input['empresa'] ?? '');
-            $email     = trim($input['email'] ?? '');
-            $telefono  = trim($input['telefono'] ?? '');
-            $direccion = trim($input['direccion'] ?? '');
-
-            $stmt = $pdo->prepare("UPDATE usuarios SET nombre = ?, empresa = ?, email = ?, telefono = ?, direccion = ? WHERE id = ?");
-            $stmt->execute([$nombre, $empresa, $email, $telefono, $direccion, $id]);
-            echo json_encode(["ok" => true]);
-            exit();
-        }
-        if ($method === 'DELETE') {
-            $id = intval($_GET['id'] ?? 0);
-            $stmt = $pdo->prepare("DELETE FROM usuarios WHERE id = ? AND rol = 'cliente'");
-            $stmt->execute([$id]);
-            echo json_encode(["ok" => true]);
-            exit();
-        }
+// ========================
+// 1. SERVICIOS (CON COMISIÓN)
+// ========================
+if ($recurso === 'servicios') {
+    if ($method === 'GET') {
+        $stmt = $pdo->query("
+            SELECT s.*,
+                   (SELECT COUNT(*) FROM cliente_servicios cs WHERE cs.servicio_id = s.id AND cs.estado = 'activo') AS clientes_activos
+            FROM servicios s
+            ORDER BY s.id DESC
+        ");
+        echo json_encode($stmt->fetchAll());
+        exit;
     }
 
-    // 2. SERVICIOS (Catálogo independiente)
-    if ($recurso === 'servicios') {
-        if ($method === 'GET') {
-            $stmt = $pdo->query("
-                SELECT s.*, 
-                       (SELECT COUNT(*) FROM cliente_servicios cs WHERE cs.servicio_id = s.id AND cs.estado = 'activo') AS clientes_activos
-                FROM servicios s
-                ORDER BY s.id DESC
-            ");
-            echo json_encode($stmt->fetchAll());
-            exit();
-        }
-
-        if ($method === 'POST') {
-            $nombre = trim($input['nombre'] ?? '');
-            if ($nombre === '') {
-                http_response_code(400);
-                echo json_encode(['error' => 'El nombre del servicio es obligatorio.']);
-                exit();
-            }
-
-            $stmt = $pdo->prepare("
-                INSERT INTO servicios (nombre, categoria, descripcion, precio, ciclo, activo)
-                VALUES (:nombre, :categoria, :descripcion, :precio, :ciclo, :activo)
-            ");
-            $stmt->execute([
-                ':nombre'      => $nombre,
-                ':categoria'   => trim($input['categoria'] ?? 'General'),
-                ':descripcion' => trim($input['descripcion'] ?? ''),
-                ':precio'      => floatval($input['precio'] ?? 0),
-                ':ciclo'       => $input['ciclo'] ?? 'mensual',
-                ':activo'      => isset($input['activo']) ? (int)$input['activo'] : 1,
-            ]);
-            http_response_code(200);
-            echo json_encode(['ok' => true, 'id' => $pdo->lastInsertId()]);
-            exit();
-        }
-
-        if ($method === 'PUT') {
-            $id = intval($_GET['id'] ?? $input['id'] ?? 0);
-            $stmt = $pdo->prepare("
-                UPDATE servicios 
-                SET nombre = :nombre, categoria = :categoria, descripcion = :descripcion, 
-                    precio = :precio, ciclo = :ciclo, activo = :activo
-                WHERE id = :id
-            ");
-            $stmt->execute([
-                ':id'          => $id,
-                ':nombre'      => trim($input['nombre'] ?? ''),
-                ':categoria'   => trim($input['categoria'] ?? 'General'),
-                ':descripcion' => trim($input['descripcion'] ?? ''),
-                ':precio'      => floatval($input['precio'] ?? 0),
-                ':ciclo'       => $input['ciclo'] ?? 'mensual',
-                ':activo'      => isset($input['activo']) ? (int)$input['activo'] : 1,
-            ]);
-            echo json_encode(['ok' => true]);
-            exit();
-        }
-
-        if ($method === 'DELETE') {
-            $id = intval($_GET['id'] ?? 0);
-            $stmt = $pdo->prepare("DELETE FROM servicios WHERE id = :id");
-            $stmt->execute([':id' => $id]);
-            echo json_encode(['ok' => true]);
-            exit();
-        }
+    if ($method === 'POST') {
+        $stmt = $pdo->prepare("
+            INSERT INTO servicios (nombre, categoria, descripcion, precio, comision_porcentaje, ciclo, activo)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        ");
+        $stmt->execute([
+            trim($input['nombre'] ?? ''),
+            trim($input['categoria'] ?? 'General'),
+            trim($input['descripcion'] ?? ''),
+            (float)($input['precio'] ?? 0),
+            (float)($input['comision_porcentaje'] ?? 10),
+            $input['ciclo'] ?? 'mensual',
+            isset($input['activo']) ? (int)$input['activo'] : 1
+        ]);
+        echo json_encode(["ok" => true, "id" => $pdo->lastInsertId()]);
+        exit;
     }
 
-    // 3. CLIENTE_SERVICIOS (0 o varios servicios por cliente)
-    if ($recurso === 'cliente_servicios') {
-        if ($method === 'GET') {
-            $clienteId = intval($_GET['cliente_id'] ?? 0);
-            if ($clienteId > 0) {
-                $stmt = $pdo->prepare("
-                    SELECT cs.*, s.nombre AS servicio_nombre, s.categoria, s.ciclo
-                    FROM cliente_servicios cs
-                    INNER JOIN servicios s ON s.id = cs.servicio_id
-                    WHERE cs.cliente_id = :cid
-                    ORDER BY cs.id DESC
-                ");
-                $stmt->execute([':cid' => $clienteId]);
-            } else {
-                $stmt = $pdo->query("
-                    SELECT cs.*, s.nombre AS servicio_nombre, s.categoria, s.ciclo
-                    FROM cliente_servicios cs
-                    INNER JOIN servicios s ON s.id = cs.servicio_id
-                    ORDER BY cs.id DESC
-                ");
-            }
-            echo json_encode($stmt->fetchAll());
-            exit();
-        }
-
-        if ($method === 'POST') {
-            $stmt = $pdo->prepare("
-                INSERT INTO cliente_servicios (cliente_id, servicio_id, precio_acordado, estado, fecha_inicio, fecha_renovacion, notas)
-                VALUES (:cliente_id, :servicio_id, :precio_acordado, :estado, :fecha_inicio, :fecha_renovacion, :notas)
-            ");
-            $stmt->execute([
-                ':cliente_id'       => intval($input['cliente_id']),
-                ':servicio_id'      => intval($input['servicio_id']),
-                ':precio_acordado'  => floatval($input['precio_acordado'] ?? 0),
-                ':estado'           => $input['estado'] ?? 'activo',
-                ':fecha_inicio'     => !empty($input['fecha_inicio']) ? $input['fecha_inicio'] : date('Y-m-d'),
-                ':fecha_renovacion' => !empty($input['fecha_renovacion']) ? $input['fecha_renovacion'] : null,
-                ':notas'            => trim($input['notas'] ?? ''),
-            ]);
-            http_response_code(200);
-            echo json_encode(['ok' => true, 'id' => $pdo->lastInsertId()]);
-            exit();
-        }
-
-        if ($method === 'PUT') {
-            $id = intval($_GET['id'] ?? $input['id'] ?? 0);
-            $stmt = $pdo->prepare("
-                UPDATE cliente_servicios 
-                SET estado = :estado, precio_acordado = :precio_acordado, fecha_renovacion = :fecha_renovacion, notas = :notas
-                WHERE id = :id
-            ");
-            $stmt->execute([
-                ':id'               => $id,
-                ':estado'           => $input['estado'] ?? 'activo',
-                ':precio_acordado'  => floatval($input['precio_acordado'] ?? 0),
-                ':fecha_renovacion' => !empty($input['fecha_renovacion']) ? $input['fecha_renovacion'] : null,
-                ':notas'            => trim($input['notas'] ?? ''),
-            ]);
-            echo json_encode(['ok' => true]);
-            exit();
-        }
-
-        if ($method === 'DELETE') {
-            $id = intval($_GET['id'] ?? 0);
-            $stmt = $pdo->prepare("DELETE FROM cliente_servicios WHERE id = :id");
-            $stmt->execute([':id' => $id]);
-            echo json_encode(['ok' => true]);
-            exit();
-        }
+    if ($method === 'PUT') {
+        $sid = $id ?? (int)($input['id'] ?? 0);
+        $stmt = $pdo->prepare("
+            UPDATE servicios
+            SET nombre = ?, categoria = ?, descripcion = ?, precio = ?, comision_porcentaje = ?, ciclo = ?, activo = ?
+            WHERE id = ?
+        ");
+        $stmt->execute([
+            trim($input['nombre'] ?? ''),
+            trim($input['categoria'] ?? 'General'),
+            trim($input['descripcion'] ?? ''),
+            (float)($input['precio'] ?? 0),
+            (float)($input['comision_porcentaje'] ?? 10),
+            $input['ciclo'] ?? 'mensual',
+            isset($input['activo']) ? (int)$input['activo'] : 1,
+            $sid
+        ]);
+        echo json_encode(["ok" => true]);
+        exit;
     }
 
-    // 4. DOCUMENTOS / PRESUPUESTOS
-    if ($recurso === 'documentos') {
-        if ($method === 'GET') {
-            $uid  = $_GET['usuario_id'] ?? null;
-            $tipo = $_GET['tipo'] ?? null;
-            $where = [];
-            $params = [];
-            if ($uid) { $where[] = "d.usuario_id = ?"; $params[] = $uid; }
-            if ($tipo) { $where[] = "d.tipo = ?"; $params[] = $tipo; }
-
-            $sql = "SELECT d.*, u.nombre AS cliente_nombre, u.email AS cliente_email, u.telefono AS cliente_telefono, u.direccion AS direccion_facturacion FROM documentos d INNER JOIN usuarios u ON u.id = d.usuario_id";
-            if ($where) $sql .= " WHERE " . implode(" AND ", $where);
-            $sql .= " ORDER BY d.id DESC";
-
-            $stmt = $pdo->prepare($sql);
-            $stmt->execute($params);
-            echo json_encode($stmt->fetchAll());
-            exit();
-        }
-        if ($method === 'POST') {
-            $uid    = (int)($input['usuario_id'] ?? 0);
-            $titulo = trim($input['titulo'] ?? 'Presupuesto');
-            $tipo   = $input['tipo'] ?? 'presupuesto';
-            $estado = $input['estado'] ?? 'pendiente';
-            $items  = $input['items'] ?? [];
-
-            if ($uid <= 0) {
-                http_response_code(400);
-                echo json_encode(["error" => "Debes asociar un cliente."]);
-                exit();
-            }
-
-            $total = 0.0;
-            foreach ($items as $it) {
-                $total += ((float)($it['cantidad'] ?? 1)) * ((float)($it['precio_unitario'] ?? 0));
-            }
-
-            $stmt = $pdo->prepare("INSERT INTO documentos (usuario_id, tipo, titulo, total, estado, creado_en) VALUES (?, ?, ?, ?, ?, NOW())");
-            $stmt->execute([$uid, $tipo, $titulo, $total, $estado]);
-            $docId = $pdo->lastInsertId();
-
-            if (!empty($items)) {
-                $stmtIt = $pdo->prepare("INSERT INTO documento_items (documento_id, descripcion, cantidad, precio_unitario, subtotal) VALUES (?, ?, ?, ?, ?)");
-                foreach ($items as $it) {
-                    $c = (float)($it['cantidad'] ?? 1);
-                    $p = (float)($it['precio_unitario'] ?? 0);
-                    $stmtIt->execute([$docId, trim($it['descripcion'] ?? ''), $c, $p, $c * $p]);
-                }
-            }
-            http_response_code(200);
-            echo json_encode(["id" => $docId, "ok" => true]);
-            exit();
-        }
+    if ($method === 'DELETE' && $id) {
+        $pdo->prepare("DELETE FROM servicios WHERE id = ?")->execute([$id]);
+        echo json_encode(["ok" => true]);
+        exit;
     }
-
-    http_response_code(400);
-    echo json_encode(["error" => "Recurso no válido"]);
-} catch (Throwable $e) {
-    http_response_code(500);
-    echo json_encode(["error" => $e->getMessage()]);
 }
+
+// ========================
+// 2. VENDEDORES (CRUD + CÓDIGO DE AFILIADO + USUARIO ROL VENDEDOR)
+// ========================
+if ($recurso === 'vendedores') {
+    if ($method === 'GET') {
+        $stmt = $pdo->query("
+            SELECT v.*,
+                   (SELECT COUNT(*) FROM cliente_servicios cs WHERE cs.vendedor_id = v.id AND cs.estado = 'activo') AS ventas_activas,
+                   (SELECT COALESCE(SUM(cs.comision_monto), 0) FROM cliente_servicios cs WHERE cs.vendedor_id = v.id AND cs.estado = 'activo') AS comisiones_totales
+            FROM vendedores v
+            ORDER BY v.id DESC
+        ");
+        echo json_encode($stmt->fetchAll());
+        exit;
+    }
+
+    if ($method === 'POST') {
+        $nombre   = trim($input['nombre'] ?? '');
+        $email    = trim($input['email'] ?? '');
+        $telefono = trim($input['telefono'] ?? '');
+        $codigo   = strtoupper(trim($input['codigo_afiliado'] ?? ''));
+        $comision = (float)($input['comision_default'] ?? 10);
+        $activo   = isset($input['activo']) ? (int)$input['activo'] : 1;
+        $password = !empty($input['password']) ? $input['password'] : 'password';
+
+        if ($nombre === '' || $email === '') {
+            http_response_code(400);
+            echo json_encode(["error" => "Nombre y correo son obligatorios"]);
+            exit;
+        }
+
+        if ($codigo === '') {
+            $prefijo = strtoupper(substr(preg_replace('/[^a-zA-Z]/', '', $nombre), 0, 4) ?: 'VEND');
+            $codigo = $prefijo . '-' . rand(100, 999);
+        }
+
+        try {
+            $pdo->beginTransaction();
+
+            // Crear usuario con rol 'vendedor' para que pueda iniciar sesión
+            $hash = password_hash($password, PASSWORD_BCRYPT);
+            $stmtUser = $pdo->prepare("
+                INSERT INTO usuarios (nombre, empresa, email, password_hash, rol, codigo_afiliado, telefono, direccion, activo, creado_en)
+                VALUES (?, 'La Naranja Marketing', ?, ?, 'vendedor', ?, ?, 'Hazleton, PA', ?, NOW())
+            ");
+            $stmtUser->execute([$nombre, $email, $hash, $codigo, $telefono, $activo]);
+            $usuarioId = $pdo->lastInsertId();
+
+            // Crear registro en vendedores
+            $stmt = $pdo->prepare("
+                INSERT INTO vendedores (usuario_id, nombre, email, telefono, codigo_afiliado, comision_default, activo)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            ");
+            $stmt->execute([$usuarioId, $nombre, $email, $telefono, $codigo, $comision, $activo]);
+            $vendedorId = $pdo->lastInsertId();
+
+            $pdo->commit();
+            echo json_encode(["ok" => true, "id" => $vendedorId, "codigo_afiliado" => $codigo]);
+        } catch (PDOException $e) {
+            $pdo->rollBack();
+            http_response_code(400);
+            echo json_encode(["error" => "El correo o código de afiliado ya está registrado"]);
+        }
+        exit;
+    }
+
+    if ($method === 'PUT') {
+        $vid      = $id ?? (int)($input['id'] ?? 0);
+        $nombre   = trim($input['nombre'] ?? '');
+        $email    = trim($input['email'] ?? '');
+        $telefono = trim($input['telefono'] ?? '');
+        $codigo   = strtoupper(trim($input['codigo_afiliado'] ?? ''));
+        $comision = (float)($input['comision_default'] ?? 10);
+        $activo   = isset($input['activo']) ? (int)$input['activo'] : 1;
+
+        try {
+            $stmtGet = $pdo->prepare("SELECT usuario_id FROM vendedores WHERE id = ?");
+            $stmtGet->execute([$vid]);
+            $row = $stmtGet->fetch();
+
+            $stmt = $pdo->prepare("
+                UPDATE vendedores
+                SET nombre = ?, email = ?, telefono = ?, codigo_afiliado = ?, comision_default = ?, activo = ?
+                WHERE id = ?
+            ");
+            $stmt->execute([$nombre, $email, $telefono, $codigo, $comision, $activo, $vid]);
+
+            if ($row && !empty($row['usuario_id'])) {
+                $stmtUser = $pdo->prepare("
+                    UPDATE usuarios SET nombre = ?, email = ?, telefono = ?, codigo_afiliado = ?, activo = ? WHERE id = ?
+                ");
+                $stmtUser->execute([$nombre, $email, $telefono, $codigo, $activo, $row['usuario_id']]);
+            }
+
+            echo json_encode(["ok" => true]);
+        } catch (PDOException $e) {
+            http_response_code(400);
+            echo json_encode(["error" => "Error al actualizar vendedor (correo o código duplicado)"]);
+        }
+        exit;
+    }
+
+    if ($method === 'DELETE' && $id) {
+        $stmtGet = $pdo->prepare("SELECT usuario_id FROM vendedores WHERE id = ?");
+        $stmtGet->execute([$id]);
+        $row = $stmtGet->fetch();
+
+        $pdo->prepare("DELETE FROM vendedores WHERE id = ?")->execute([$id]);
+        if ($row && !empty($row['usuario_id'])) {
+            $pdo->prepare("DELETE FROM usuarios WHERE id = ? AND rol = 'vendedor'")->execute([$row['usuario_id']]);
+        }
+        echo json_encode(["ok" => true]);
+        exit;
+    }
+}
+
+// ========================
+// 3. CLIENTES
+// ========================
+if ($recurso === 'clientes') {
+    if ($method === 'GET') {
+        $stmt = $pdo->query("SELECT * FROM clientes ORDER BY id DESC");
+        echo json_encode($stmt->fetchAll());
+        exit;
+    }
+    if ($method === 'POST') {
+        $stmt = $pdo->prepare("INSERT INTO clientes (nombre, empresa, email, telefono, direccion) VALUES (?, ?, ?, ?, ?)");
+        $stmt->execute([
+            trim($input['nombre'] ?? ''),
+            trim($input['empresa'] ?? ''),
+            trim($input['email'] ?? ''),
+            trim($input['telefono'] ?? ''),
+            trim($input['direccion'] ?? '')
+        ]);
+        echo json_encode(["ok" => true, "id" => $pdo->lastInsertId()]);
+        exit;
+    }
+    if ($method === 'PUT') {
+        $cid = $id ?? (int)($input['id'] ?? 0);
+        $stmt = $pdo->prepare("UPDATE clientes SET nombre=?, empresa=?, email=?, telefono=?, direccion=? WHERE id=?");
+        $stmt->execute([
+            trim($input['nombre'] ?? ''),
+            trim($input['empresa'] ?? ''),
+            trim($input['email'] ?? ''),
+            trim($input['telefono'] ?? ''),
+            trim($input['direccion'] ?? ''),
+            $cid
+        ]);
+        echo json_encode(["ok" => true]);
+        exit;
+    }
+    if ($method === 'DELETE' && $id) {
+        $pdo->prepare("DELETE FROM clientes WHERE id = ?")->execute([$id]);
+        echo json_encode(["ok" => true]);
+        exit;
+    }
+}
+
+// ========================
+// 4. CLIENTE_SERVICIOS (ASIGNACIÓN + CÁLCULO DE COMISIÓN)
+// ========================
+if ($recurso === 'cliente_servicios') {
+    if ($method === 'GET') {
+        $stmt = $pdo->query("
+            SELECT cs.*,
+                   s.nombre AS servicio_nombre,
+                   s.ciclo,
+                   v.nombre AS vendedor_nombre,
+                   v.codigo_afiliado AS vendedor_codigo
+            FROM cliente_servicios cs
+            INNER JOIN servicios s ON s.id = cs.servicio_id
+            LEFT JOIN vendedores v ON v.id = cs.vendedor_id
+            ORDER BY cs.id DESC
+        ");
+        echo json_encode($stmt->fetchAll());
+        exit;
+    }
+
+    if ($method === 'POST') {
+        $precio = (float)($input['precio_acordado'] ?? 0);
+        $comisionPct = (float)($input['comision_porcentaje'] ?? 0);
+        $comisionMonto = round($precio * ($comisionPct / 100), 2);
+        $vendedorId = !empty($input['vendedor_id']) ? (int)$input['vendedor_id'] : null;
+
+        $stmt = $pdo->prepare("
+            INSERT INTO cliente_servicios (cliente_id, servicio_id, vendedor_id, precio_acordado, comision_porcentaje, comision_monto, estado, fecha_inicio, fecha_renovacion, notas)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ");
+        $stmt->execute([
+            (int)$input['cliente_id'],
+            (int)$input['servicio_id'],
+            $vendedorId,
+            $precio,
+            $comisionPct,
+            $comisionMonto,
+            $input['estado'] ?? 'activo',
+            $input['fecha_inicio'] ?? date('Y-m-d'),
+            $input['fecha_renovacion'] ?? '',
+            trim($input['notas'] ?? '')
+        ]);
+        echo json_encode(["ok" => true, "id" => $pdo->lastInsertId()]);
+        exit;
+    }
+
+    if ($method === 'PUT') {
+        $csid = $id ?? (int)($input['id'] ?? 0);
+        $stmt = $pdo->prepare("
+            UPDATE cliente_servicios
+            SET estado = ?, precio_acordado = ?, fecha_renovacion = ?, notas = ?
+            WHERE id = ?
+        ");
+        $stmt->execute([
+            $input['estado'] ?? 'activo',
+            (float)($input['precio_acordado'] ?? 0),
+            $input['fecha_renovacion'] ?? '',
+            trim($input['notas'] ?? ''),
+            $csid
+        ]);
+        echo json_encode(["ok" => true]);
+        exit;
+    }
+
+    if ($method === 'DELETE' && $id) {
+        $pdo->prepare("DELETE FROM cliente_servicios WHERE id = ?")->execute([$id]);
+        echo json_encode(["ok" => true]);
+        exit;
+    }
+}
+
+http_response_code(404);
+echo json_encode(["error" => "Recurso no encontrado"]);
