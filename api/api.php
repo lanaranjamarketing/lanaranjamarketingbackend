@@ -31,7 +31,7 @@ $id      = isset($_GET['id']) ? (int)$_GET['id'] : null;
 $input   = json_decode(file_get_contents("php://input"), true) ?? [];
 
 // ========================
-// 1. SERVICIOS (CON COMISIÓN)
+// 1. SERVICIOS (ÚNICO LUGAR DONDE SE SETEA EL % DE COMISIÓN)
 // ========================
 if ($recurso === 'servicios') {
     if ($method === 'GET') {
@@ -92,7 +92,7 @@ if ($recurso === 'servicios') {
 }
 
 // ========================
-// 2. VENDEDORES (CRUD + CÓDIGO DE AFILIADO + USUARIO ROL VENDEDOR)
+// 2. VENDEDORES (SIN % DE COMISIÓN PROPIO — SOLO CÓDIGO DE AFILIADO)
 // ========================
 if ($recurso === 'vendedores') {
     if ($method === 'GET') {
@@ -112,7 +112,6 @@ if ($recurso === 'vendedores') {
         $email    = trim($input['email'] ?? '');
         $telefono = trim($input['telefono'] ?? '');
         $codigo   = strtoupper(trim($input['codigo_afiliado'] ?? ''));
-        $comision = (float)($input['comision_default'] ?? 10);
         $activo   = isset($input['activo']) ? (int)$input['activo'] : 1;
         $password = !empty($input['password']) ? $input['password'] : 'password';
 
@@ -130,7 +129,6 @@ if ($recurso === 'vendedores') {
         try {
             $pdo->beginTransaction();
 
-            // Crear usuario con rol 'vendedor' para que pueda iniciar sesión
             $hash = password_hash($password, PASSWORD_BCRYPT);
             $stmtUser = $pdo->prepare("
                 INSERT INTO usuarios (nombre, empresa, email, password_hash, rol, codigo_afiliado, telefono, direccion, activo, creado_en)
@@ -139,12 +137,11 @@ if ($recurso === 'vendedores') {
             $stmtUser->execute([$nombre, $email, $hash, $codigo, $telefono, $activo]);
             $usuarioId = $pdo->lastInsertId();
 
-            // Crear registro en vendedores
             $stmt = $pdo->prepare("
-                INSERT INTO vendedores (usuario_id, nombre, email, telefono, codigo_afiliado, comision_default, activo)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO vendedores (usuario_id, nombre, email, telefono, codigo_afiliado, activo)
+                VALUES (?, ?, ?, ?, ?, ?)
             ");
-            $stmt->execute([$usuarioId, $nombre, $email, $telefono, $codigo, $comision, $activo]);
+            $stmt->execute([$usuarioId, $nombre, $email, $telefono, $codigo, $activo]);
             $vendedorId = $pdo->lastInsertId();
 
             $pdo->commit();
@@ -163,7 +160,6 @@ if ($recurso === 'vendedores') {
         $email    = trim($input['email'] ?? '');
         $telefono = trim($input['telefono'] ?? '');
         $codigo   = strtoupper(trim($input['codigo_afiliado'] ?? ''));
-        $comision = (float)($input['comision_default'] ?? 10);
         $activo   = isset($input['activo']) ? (int)$input['activo'] : 1;
 
         try {
@@ -173,10 +169,10 @@ if ($recurso === 'vendedores') {
 
             $stmt = $pdo->prepare("
                 UPDATE vendedores
-                SET nombre = ?, email = ?, telefono = ?, codigo_afiliado = ?, comision_default = ?, activo = ?
+                SET nombre = ?, email = ?, telefono = ?, codigo_afiliado = ?, activo = ?
                 WHERE id = ?
             ");
-            $stmt->execute([$nombre, $email, $telefono, $codigo, $comision, $activo, $vid]);
+            $stmt->execute([$nombre, $email, $telefono, $codigo, $activo, $vid]);
 
             if ($row && !empty($row['usuario_id'])) {
                 $stmtUser = $pdo->prepare("
@@ -250,7 +246,7 @@ if ($recurso === 'clientes') {
 }
 
 // ========================
-// 4. CLIENTE_SERVICIOS (ASIGNACIÓN + CÁLCULO DE COMISIÓN)
+// 4. CLIENTE_SERVICIOS (TOMA EL % DE COMISIÓN AUTOMÁTICO DEL SERVICIO)
 // ========================
 if ($recurso === 'cliente_servicios') {
     if ($method === 'GET') {
@@ -270,10 +266,16 @@ if ($recurso === 'cliente_servicios') {
     }
 
     if ($method === 'POST') {
+        $servicioId = (int)$input['servicio_id'];
         $precio = (float)($input['precio_acordado'] ?? 0);
-        $comisionPct = (float)($input['comision_porcentaje'] ?? 0);
-        $comisionMonto = round($precio * ($comisionPct / 100), 2);
         $vendedorId = !empty($input['vendedor_id']) ? (int)$input['vendedor_id'] : null;
+
+        // Obtener el % de comisión directamente desde el catálogo de servicios
+        $stmtSrv = $pdo->prepare("SELECT comision_porcentaje FROM servicios WHERE id = ? LIMIT 1");
+        $stmtSrv->execute([$servicioId]);
+        $srvRow = $stmtSrv->fetch();
+        $comisionPct = $srvRow ? (float)$srvRow['comision_porcentaje'] : 0.0;
+        $comisionMonto = $vendedorId ? round($precio * ($comisionPct / 100), 2) : 0.0;
 
         $stmt = $pdo->prepare("
             INSERT INTO cliente_servicios (cliente_id, servicio_id, vendedor_id, precio_acordado, comision_porcentaje, comision_monto, estado, fecha_inicio, fecha_renovacion, notas)
@@ -281,7 +283,7 @@ if ($recurso === 'cliente_servicios') {
         ");
         $stmt->execute([
             (int)$input['cliente_id'],
-            (int)$input['servicio_id'],
+            $servicioId,
             $vendedorId,
             $precio,
             $comisionPct,
