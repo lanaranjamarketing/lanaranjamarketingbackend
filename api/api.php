@@ -31,31 +31,92 @@ $id      = isset($_GET['id']) ? (int)$_GET['id'] : null;
 $input   = json_decode(file_get_contents("php://input"), true) ?? [];
 
 // ========================
-// 1. SERVICIOS (ÚNICO LUGAR DONDE SE SETEA EL % DE COMISIÓN)
+// 1. TIPOS DE SERVICIO
 // ========================
-if ($recurso === 'servicios') {
+if ($recurso === 'tipos_servicio') {
     if ($method === 'GET') {
-        $stmt = $pdo->query("
-            SELECT s.*,
-                   (SELECT COUNT(*) FROM cliente_servicios cs WHERE cs.servicio_id = s.id AND cs.estado = 'activo') AS clientes_activos
-            FROM servicios s
-            ORDER BY s.id DESC
-        ");
+        $stmt = $pdo->query("SELECT * FROM tipos_servicio WHERE activo = 1 ORDER BY nombre ASC");
         echo json_encode($stmt->fetchAll());
         exit;
     }
 
     if ($method === 'POST') {
+        $nombre = trim($input['nombre'] ?? '');
+        if ($nombre === '') {
+            http_response_code(400);
+            echo json_encode(["error" => "El nombre del tipo de servicio es obligatorio"]);
+            exit;
+        }
+        try {
+            $stmt = $pdo->prepare("INSERT INTO tipos_servicio (nombre, activo) VALUES (?, 1)");
+            $stmt->execute([$nombre]);
+            echo json_encode(["ok" => true, "id" => $pdo->lastInsertId(), "nombre" => $nombre]);
+        } catch (PDOException $e) {
+            http_response_code(400);
+            echo json_encode(["error" => "Ese tipo de servicio ya existe"]);
+        }
+        exit;
+    }
+
+    if ($method === 'DELETE' && $id) {
+        $pdo->prepare("DELETE FROM tipos_servicio WHERE id = ?")->execute([$id]);
+        echo json_encode(["ok" => true]);
+        exit;
+    }
+}
+
+// ========================
+// 2. SERVICIOS (CON TIPO, LISTADO INCLUYE, LÍMITE Y COMISIÓN)
+// ========================
+if ($recurso === 'servicios') {
+    if ($method === 'GET') {
+        $stmt = $pdo->query("
+            SELECT s.*,
+                   t.nombre AS tipo_nombre,
+                   (SELECT COUNT(*) FROM cliente_servicios cs WHERE cs.servicio_id = s.id AND cs.estado = 'activo') AS clientes_activos
+            FROM servicios s
+            LEFT JOIN tipos_servicio t ON t.id = s.tipo_servicio_id
+            ORDER BY s.id DESC
+        ");
+        $rows = $stmt->fetchAll();
+        foreach ($rows as &$r) {
+            $decoded = !empty($r['incluye_json']) ? json_decode($r['incluye_json'], true) : [];
+            $r['incluye'] = is_array($decoded) ? $decoded : [];
+        }
+        echo json_encode($rows);
+        exit;
+    }
+
+    if ($method === 'POST') {
+        $incluye = isset($input['incluye']) && is_array($input['incluye'])
+            ? array_values(array_filter(array_map('trim', $input['incluye']), fn($i) => $i !== ''))
+            : [];
+        $tipoId = !empty($input['tipo_servicio_id']) ? (int)$input['tipo_servicio_id'] : null;
+        $limite = (isset($input['limite_por_cliente']) && $input['limite_por_cliente'] !== '' && (int)$input['limite_por_cliente'] > 0)
+            ? (int)$input['limite_por_cliente']
+            : null;
+
+        $categoria = trim($input['categoria'] ?? 'General');
+        if ($tipoId) {
+            $stT = $pdo->prepare("SELECT nombre FROM tipos_servicio WHERE id = ?");
+            $stT->execute([$tipoId]);
+            $tr = $stT->fetch();
+            if ($tr) $categoria = $tr['nombre'];
+        }
+
         $stmt = $pdo->prepare("
-            INSERT INTO servicios (nombre, categoria, descripcion, precio, comision_porcentaje, ciclo, activo)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO servicios (nombre, categoria, tipo_servicio_id, descripcion, incluye_json, precio, comision_porcentaje, limite_por_cliente, ciclo, activo)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
         $stmt->execute([
             trim($input['nombre'] ?? ''),
-            trim($input['categoria'] ?? 'General'),
+            $categoria,
+            $tipoId,
             trim($input['descripcion'] ?? ''),
+            json_encode($incluye, JSON_UNESCAPED_UNICODE),
             (float)($input['precio'] ?? 0),
             (float)($input['comision_porcentaje'] ?? 10),
+            $limite,
             $input['ciclo'] ?? 'mensual',
             isset($input['activo']) ? (int)$input['activo'] : 1
         ]);
@@ -65,17 +126,37 @@ if ($recurso === 'servicios') {
 
     if ($method === 'PUT') {
         $sid = $id ?? (int)($input['id'] ?? 0);
+        $incluye = isset($input['incluye']) && is_array($input['incluye'])
+            ? array_values(array_filter(array_map('trim', $input['incluye']), fn($i) => $i !== ''))
+            : [];
+        $tipoId = !empty($input['tipo_servicio_id']) ? (int)$input['tipo_servicio_id'] : null;
+        $limite = (isset($input['limite_por_cliente']) && $input['limite_por_cliente'] !== '' && (int)$input['limite_por_cliente'] > 0)
+            ? (int)$input['limite_por_cliente']
+            : null;
+
+        $categoria = trim($input['categoria'] ?? 'General');
+        if ($tipoId) {
+            $stT = $pdo->prepare("SELECT nombre FROM tipos_servicio WHERE id = ?");
+            $stT->execute([$tipoId]);
+            $tr = $stT->fetch();
+            if ($tr) $categoria = $tr['nombre'];
+        }
+
         $stmt = $pdo->prepare("
             UPDATE servicios
-            SET nombre = ?, categoria = ?, descripcion = ?, precio = ?, comision_porcentaje = ?, ciclo = ?, activo = ?
+            SET nombre = ?, categoria = ?, tipo_servicio_id = ?, descripcion = ?, incluye_json = ?,
+                precio = ?, comision_porcentaje = ?, limite_por_cliente = ?, ciclo = ?, activo = ?
             WHERE id = ?
         ");
         $stmt->execute([
             trim($input['nombre'] ?? ''),
-            trim($input['categoria'] ?? 'General'),
+            $categoria,
+            $tipoId,
             trim($input['descripcion'] ?? ''),
+            json_encode($incluye, JSON_UNESCAPED_UNICODE),
             (float)($input['precio'] ?? 0),
-            (float)($input['comision_porcentaje'] ?? 10),
+            (float)($input['comision_por_centaje'] ?? 10),
+            $limite,
             $input['ciclo'] ?? 'mensual',
             isset($input['activo']) ? (int)$input['activo'] : 1,
             $sid
@@ -92,7 +173,128 @@ if ($recurso === 'servicios') {
 }
 
 // ========================
-// 2. VENDEDORES (SIN % DE COMISIÓN PROPIO — SOLO CÓDIGO DE AFILIADO)
+// 3. PROMOCIONES (PAQUETES CON MÚLTIPLES SERVICIOS, PRECIO FINAL Y COMISIÓN)
+// ========================
+if ($recurso === 'promociones') {
+    if ($method === 'GET') {
+        $promos = $pdo->query("SELECT * FROM promociones ORDER BY id DESC")->fetchAll();
+        $stmtSrv = $pdo->prepare("
+            SELECT s.id, s.nombre, s.precio, s.ciclo
+            FROM promocion_servicios ps
+            INNER JOIN servicios s ON s.id = ps.servicio_id
+            WHERE ps.promocion_id = ?
+        ");
+        foreach ($promos as &$p) {
+            $stmtSrv->execute([$p['id']]);
+            $serviciosIncluidos = $stmtSrv->fetchAll();
+            $p['servicios'] = $serviciosIncluidos;
+            $p['servicios_ids'] = array_map(fn($x) => (int)$x['id'], $serviciosIncluidos);
+            $p['precio_regular_sumado'] = array_reduce($serviciosIncluidos, fn($acc, $x) => $acc + (float)$x['precio'], 0.0);
+            $p['comision_monto'] = round((float)$p['precio_final'] * ((float)$p['comision_porcentaje'] / 100), 2);
+        }
+        echo json_encode($promos);
+        exit;
+    }
+
+    if ($method === 'POST') {
+        $nombre = trim($input['nombre'] ?? '');
+        $serviciosIds = isset($input['servicios_ids']) && is_array($input['servicios_ids'])
+            ? array_values(array_unique(array_map('intval', $input['servicios_ids'])))
+            : [];
+        $limite = (isset($input['limite_por_cliente']) && $input['limite_por_cliente'] !== '' && (int)$input['limite_por_cliente'] > 0)
+            ? (int)$input['limite_por_cliente']
+            : null;
+
+        if ($nombre === '') {
+            http_response_code(400);
+            echo json_encode(["error" => "El nombre de la promoción es obligatorio"]);
+            exit;
+        }
+
+        try {
+            $pdo->beginTransaction();
+            $stmt = $pdo->prepare("
+                INSERT INTO promociones (nombre, descripcion, precio_final, comision_porcentaje, ciclo, limite_por_cliente, activo)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            ");
+            $stmt->execute([
+                $nombre,
+                trim($input['descripcion'] ?? ''),
+                (float)($input['precio_final'] ?? 0),
+                (float)($input['comision_porcentaje'] ?? 10),
+                $input['ciclo'] ?? 'unico',
+                $limite,
+                isset($input['activo']) ? (int)$input['activo'] : 1
+            ]);
+            $promoId = $pdo->lastInsertId();
+
+            $stmtLink = $pdo->prepare("INSERT INTO promocion_servicios (promocion_id, servicio_id) VALUES (?, ?)");
+            foreach ($serviciosIds as $sid) {
+                if ($sid > 0) $stmtLink->execute([$promoId, $sid]);
+            }
+
+            $pdo->commit();
+            echo json_encode(["ok" => true, "id" => $promoId]);
+        } catch (PDOException $e) {
+            $pdo->rollBack();
+            http_response_code(500);
+            echo json_encode(["error" => "Error al crear promoción: " . $e->getMessage()]);
+        }
+        exit;
+    }
+
+    if ($method === 'PUT') {
+        $pid = $id ?? (int)($input['id'] ?? 0);
+        $serviciosIds = isset($input['servicios_ids']) && is_array($input['servicios_ids'])
+            ? array_values(array_unique(array_map('intval', $input['servicios_ids'])))
+            : [];
+        $limite = (isset($input['limite_por_cliente']) && $input['limite_por_cliente'] !== '' && (int)$input['limite_por_cliente'] > 0)
+            ? (int)$input['limite_por_cliente']
+            : null;
+
+        try {
+            $pdo->beginTransaction();
+            $stmt = $pdo->prepare("
+                UPDATE promociones
+                SET nombre = ?, descripcion = ?, precio_final = ?, comision_porcentaje = ?, ciclo = ?, limite_por_cliente = ?, activo = ?
+                WHERE id = ?
+            ");
+            $stmt->execute([
+                trim($input['nombre'] ?? ''),
+                trim($input['descripcion'] ?? ''),
+                (float)($input['precio_final'] ?? 0),
+                (float)($input['comision_por_centaje'] ?? 10),
+                $input['ciclo'] ?? 'unico',
+                $limite,
+                isset($input['activo']) ? (int)$input['activo'] : 1,
+                $pid
+            ]);
+
+            $pdo->prepare("DELETE FROM promocion_servicios WHERE promocion_id = ?")->execute([$pid]);
+            $stmtLink = $pdo->prepare("INSERT INTO promocion_servicios (promocion_id, servicio_id) VALUES (?, ?)");
+            foreach ($serviciosIds as $sid) {
+                if ($sid > 0) $stmtLink->execute([$pid, $sid]);
+            }
+
+            $pdo->commit();
+            echo json_encode(["ok" => true]);
+        } catch (PDOException $e) {
+            $pdo->rollBack();
+            http_response_code(500);
+            echo json_encode(["error" => "Error al actualizar promoción"]);
+        }
+        exit;
+    }
+
+    if ($method === 'DELETE' && $id) {
+        $pdo->prepare("DELETE FROM promociones WHERE id = ?")->execute([$id]);
+        echo json_encode(["ok" => true]);
+        exit;
+    }
+}
+
+// ========================
+// 4. VENDEDORES (SIN % DE COMISIÓN PROPIO — SOLO CÓDIGO DE AFILIADO)
 // ========================
 if ($recurso === 'vendedores') {
     if ($method === 'GET') {
@@ -120,7 +322,6 @@ if ($recurso === 'vendedores') {
             echo json_encode(["error" => "Nombre y correo son obligatorios"]);
             exit;
         }
-
         if ($codigo === '') {
             $prefijo = strtoupper(substr(preg_replace('/[^a-zA-Z]/', '', $nombre), 0, 4) ?: 'VEND');
             $codigo = $prefijo . '-' . rand(100, 999);
@@ -128,7 +329,6 @@ if ($recurso === 'vendedores') {
 
         try {
             $pdo->beginTransaction();
-
             $hash = password_hash($password, PASSWORD_BCRYPT);
             $stmtUser = $pdo->prepare("
                 INSERT INTO usuarios (nombre, empresa, email, password_hash, rol, codigo_afiliado, telefono, direccion, activo, creado_en)
@@ -180,7 +380,6 @@ if ($recurso === 'vendedores') {
                 ");
                 $stmtUser->execute([$nombre, $email, $telefono, $codigo, $activo, $row['usuario_id']]);
             }
-
             echo json_encode(["ok" => true]);
         } catch (PDOException $e) {
             http_response_code(400);
@@ -204,7 +403,7 @@ if ($recurso === 'vendedores') {
 }
 
 // ========================
-// 3. CLIENTES
+// 5. CLIENTES
 // ========================
 if ($recurso === 'clientes') {
     if ($method === 'GET') {
@@ -246,7 +445,7 @@ if ($recurso === 'clientes') {
 }
 
 // ========================
-// 4. CLIENTE_SERVICIOS (TOMA EL % DE COMISIÓN AUTOMÁTICO DEL SERVICIO)
+// 6. CLIENTE_SERVICIOS (VALIDA LÍMITE POR CLIENTE Y CALCULA COMISIÓN)
 // ========================
 if ($recurso === 'cliente_servicios') {
     if ($method === 'GET') {
@@ -266,15 +465,38 @@ if ($recurso === 'cliente_servicios') {
     }
 
     if ($method === 'POST') {
+        $clienteId  = (int)$input['cliente_id'];
         $servicioId = (int)$input['servicio_id'];
-        $precio = (float)($input['precio_acordado'] ?? 0);
+        $precio     = (float)($input['precio_acordado'] ?? 0);
         $vendedorId = !empty($input['vendedor_id']) ? (int)$input['vendedor_id'] : null;
 
-        // Obtener el % de comisión directamente desde el catálogo de servicios
-        $stmtSrv = $pdo->prepare("SELECT comision_porcentaje FROM servicios WHERE id = ? LIMIT 1");
+        $stmtSrv = $pdo->prepare("SELECT nombre, comision_porcentaje, limite_por_cliente FROM servicios WHERE id = ? LIMIT 1");
         $stmtSrv->execute([$servicioId]);
         $srvRow = $stmtSrv->fetch();
-        $comisionPct = $srvRow ? (float)$srvRow['comision_porcentaje'] : 0.0;
+
+        if (!$srvRow) {
+            http_response_code(404);
+            echo json_encode(["error" => "Servicio no encontrado"]);
+            exit;
+        }
+
+        // Validar límite de veces que el cliente puede adquirir este servicio
+        if (!empty($srvRow['limite_por_cliente']) && (int)$srvRow['limite_por_cliente'] > 0) {
+            $limite = (int)$srvRow['limite_por_cliente'];
+            $stmtCount = $pdo->prepare("
+                SELECT COUNT(*) FROM cliente_servicios
+                WHERE cliente_id = ? AND servicio_id = ? AND estado != 'cancelado'
+            ");
+            $stmtCount->execute([$clienteId, $servicioId]);
+            $actual = (int)$stmtCount->fetchColumn();
+            if ($actual >= $limite) {
+                http_response_code(400);
+                echo json_encode(["error" => "Este cliente ya alcanzó el límite máximo ($limite) para el servicio '{$srvRow['nombre']}'."]);
+                exit;
+            }
+        }
+
+        $comisionPct = (float)$srvRow['comision_porcentaje'];
         $comisionMonto = $vendedorId ? round($precio * ($comisionPct / 100), 2) : 0.0;
 
         $stmt = $pdo->prepare("
@@ -282,7 +504,7 @@ if ($recurso === 'cliente_servicios') {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
         $stmt->execute([
-            (int)$input['cliente_id'],
+            $clienteId,
             $servicioId,
             $vendedorId,
             $precio,
