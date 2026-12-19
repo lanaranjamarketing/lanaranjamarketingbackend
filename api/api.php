@@ -115,7 +115,7 @@ if ($recurso === 'servicios') {
             trim($input['descripcion'] ?? ''),
             json_encode($incluye, JSON_UNESCAPED_UNICODE),
             (float)($input['precio'] ?? 0),
-            (float)($input['comision_porcentaje'] ?? 10),
+            isset($input['comision_porcentaje']) ? (float)$input['comision_porcentaje'] : 10,
             $limite,
             $input['ciclo'] ?? 'mensual',
             isset($input['activo']) ? (int)$input['activo'] : 1
@@ -155,7 +155,7 @@ if ($recurso === 'servicios') {
             trim($input['descripcion'] ?? ''),
             json_encode($incluye, JSON_UNESCAPED_UNICODE),
             (float)($input['precio'] ?? 0),
-            (float)($input['comision_por_centaje'] ?? 10),
+            isset($input['comision_por_centaje']) ? (float)$input['comision_por_centaje'] : 0,
             $limite,
             $input['ciclo'] ?? 'mensual',
             isset($input['activo']) ? (int)$input['activo'] : 1,
@@ -221,7 +221,7 @@ if ($recurso === 'promociones') {
                 $nombre,
                 trim($input['descripcion'] ?? ''),
                 (float)($input['precio_final'] ?? 0),
-                (float)($input['comision_porcentaje'] ?? 10),
+                isset($input['comision_porcentaje']) ? (float)$input['comision_por_centaje'] : 10,
                 $input['ciclo'] ?? 'unico',
                 $limite,
                 isset($input['activo']) ? (int)$input['activo'] : 1
@@ -263,7 +263,7 @@ if ($recurso === 'promociones') {
                 trim($input['nombre'] ?? ''),
                 trim($input['descripcion'] ?? ''),
                 (float)($input['precio_final'] ?? 0),
-                (float)($input['comision_por_centaje'] ?? 10),
+                isset($input['comision_por_centaje']) ? (float)$input['comision_por_centaje'] : 0,
                 $input['ciclo'] ?? 'unico',
                 $limite,
                 isset($input['activo']) ? (int)$input['activo'] : 1,
@@ -480,7 +480,6 @@ if ($recurso === 'cliente_servicios') {
             exit;
         }
 
-        // Validar límite de veces que el cliente puede adquirir este servicio
         if (!empty($srvRow['limite_por_cliente']) && (int)$srvRow['limite_por_cliente'] > 0) {
             $limite = (int)$srvRow['limite_por_cliente'];
             $stmtCount = $pdo->prepare("
