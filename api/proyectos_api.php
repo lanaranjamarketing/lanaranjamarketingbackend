@@ -383,7 +383,7 @@ if ($method === 'POST' && $action === 'crear') {
     exit();
 }
 
-// Endpoint: subir y vectorizar logo + extraer paleta en proyecto existente
+// Endpoint: subir logo -> eliminar fondo + mejorar/vectorizar colores (PNG 1080x1080) + extraer paleta
 if ($method === 'POST' && $action === 'procesar_logo') {
     $id = (int)($_POST['id'] ?? 0);
     if ($id <= 0 || empty($_FILES['logo']['tmp_name'])) {
@@ -394,7 +394,7 @@ if ($method === 'POST' && $action === 'procesar_logo') {
 
     $slug = 'proj_' . $id . '_' . uniqid();
     $origName = $slug . '_orig.png';
-    $procName = $slug . '_1080.png';
+    $procName = $slug . '_vector_sin_fondo.png';
     $svgName  = $slug . '_vector.svg';
 
     move_uploaded_file($_FILES['logo']['tmp_name'], $UPLOAD_DIR . $origName);
@@ -404,7 +404,43 @@ if ($method === 'POST' && $action === 'procesar_logo') {
     $logoSvgUrl  = null;
     $paletas     = [];
 
-    if (procesarLogoSinIA($UPLOAD_DIR . $origName, $UPLOAD_DIR . $procName, 38)) {
+    if (procesarLogoSinIA($UPLOAD_DIR . $origName, $UPLOAD_DIR . $procName, 40)) {
+        // Mejora de contraste y cuantización limpia (efecto vectorizado) sobre el mismo PNG sin fondo
+        $im = @imagecreatefrompng($UPLOAD_DIR . $procName);
+        if ($im) {
+            imagealphablending($im, false);
+            imagesavealpha($im, true);
+            $w = imagesx($im);
+            $h = imagesy($im);
+            for ($x = 0; $x < $w; $x++) {
+                for ($y = 0; $y < $h; $y++) {
+                    $rgba = imagecolorat($im, $x, $y);
+                    $a = ($rgba >> 24) & 0x7F;
+                    if ($a > 100) continue;
+
+                    $r = ($rgba >> 16) & 0xFF;
+                    $g = ($rgba >> 8) & 0xFF;
+                    $b = $rgba & 0xFF;
+
+                    // Aumentar vibrancia de color (estilo vector limpio)
+                    $avg = ($r + $g + $b) / 3;
+                    $r = (int)max(0, min(255, $avg + ($r - $avg) * 1.22));
+                    $g = (int)max(0, min(255, $avg + ($g - $avg) * 1.22));
+                    $b = (int)max(0, min(255, $avg + ($b - $avg) * 1.22));
+
+                    // Agrupar tonos cercanos para bordes/rellenos planos vectorizados
+                    $r = min(255, (int)(round($r / 12) * 12));
+                    $g = min(255, (int)(round($g / 12) * 12));
+                    $b = min(255, (int)(round($b / 12) * 12));
+
+                    $col = imagecolorallocatealpha($im, $r, $g, $b, $a);
+                    imagesetpixel($im, $x, $y, $col);
+                }
+            }
+            imagepng($im, $UPLOAD_DIR . $procName, 6);
+            imagedestroy($im);
+        }
+
         $logoProcUrl = $BASE_URL . $procName;
         generarLogoVectorizadoSVG($UPLOAD_DIR . $procName, $UPLOAD_DIR . $svgName, 90);
         $logoSvgUrl = $BASE_URL . $svgName;
