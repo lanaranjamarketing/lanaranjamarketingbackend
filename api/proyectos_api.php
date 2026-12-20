@@ -1,10 +1,27 @@
 <?php
+ini_set('display_errors', '0');
+ini_set('display_startup_errors', '0');
+error_reporting(0);
+ob_start();
+
 header("Access-Control-Allow-Origin: *");
 header("Access-Control-Allow-Headers: Content-Type, Authorization");
 header("Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS");
 header("Content-Type: application/json; charset=UTF-8");
 
+function responderJSON($data, $statusCode = 200) {
+    if (ob_get_length()) {
+        ob_end_clean();
+    }
+    http_response_code($statusCode);
+    echo json_encode($data, JSON_UNESCAPED_UNICODE);
+    exit();
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    if (ob_get_length()) {
+        ob_end_clean();
+    }
     http_response_code(200);
     exit();
 }
@@ -19,10 +36,8 @@ try {
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
     ]);
-} catch (PDOException $e) {
-    http_response_code(500);
-    echo json_encode(["error" => "Error de conexión a la base de datos"]);
-    exit();
+} catch (Throwable $e) {
+    responderJSON(["error" => "Error de conexión a la base de datos: " . $e->getMessage()], 500);
 }
 
 $UPLOAD_DIR = __DIR__ . '/uploads/logos/';
@@ -40,6 +55,7 @@ $BASE_URL = rtrim($hostUrl . ($baseDir === '/' || $baseDir === '\\' ? '' : $base
 // ==========================================================
 
 function procesarLogoSinIA($origenPath, $destinoPngPath, $tolerancia = 42) {
+    if (!extension_loaded('gd')) return false;
     $info = @getimagesize($origenPath);
     if (!$info) return false;
     $mime = $info['mime'] ?? '';
@@ -68,9 +84,9 @@ function procesarLogoSinIA($origenPath, $destinoPngPath, $tolerancia = 42) {
     // Muestrear color de fondo en las 4 esquinas
     $esquinas = [
         imagecolorat($work, 0, 0),
-        imagecolorat($work, $origW - 1, 0),
-        imagecolorat($work, 0, $origH - 1),
-        imagecolorat($work, $origW - 1, $origH - 1),
+        imagecolorat($work, max(0, $origW - 1), 0),
+        imagecolorat($work, 0, max(0, $origH - 1)),
+        imagecolorat($work, max(0, $origW - 1), max(0, $origH - 1)),
     ];
 
     $bgR = 0; $bgG = 0; $bgB = 0; $count = 0;
@@ -130,7 +146,7 @@ function procesarLogoSinIA($origenPath, $destinoPngPath, $tolerancia = 42) {
     imagecopyresampled($canvas, $work, $dstX, $dstY, 0, 0, $newW, $newH, $origW, $origH);
     imagedestroy($work);
 
-    $ok = imagepng($canvas, $destinoPngPath, 6);
+    $ok = @imagepng($canvas, $destinoPngPath, 6);
     imagedestroy($canvas);
     return $ok;
 }
@@ -153,7 +169,6 @@ function vectorizarYMejorarColoresPNG($pngPath) {
             $g = ($rgba >> 8) & 0xFF;
             $b = $rgba & 0xFF;
 
-            // Aumentar vibrancia y cuantizar a colores planos (efecto vector)
             $avg = ($r + $g + $b) / 3;
             $r = (int)max(0, min(255, $avg + ($r - $avg) * 1.25));
             $g = (int)max(0, min(255, $avg + ($g - $avg) * 1.25));
@@ -168,7 +183,7 @@ function vectorizarYMejorarColoresPNG($pngPath) {
         }
     }
 
-    $ok = imagepng($im, $pngPath, 6);
+    $ok = @imagepng($im, $pngPath, 6);
     imagedestroy($im);
     return $ok;
 }
@@ -212,7 +227,7 @@ function generarLogoVectorizadoSVG($pngPath, $svgPath, $gridSize = 90) {
     $svg = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
     $svg .= "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $size $size\" width=\"$size\" height=\"$size\" shape-rendering=\"crispEdges\">\n";
     $svg .= implode("\n", $rects) . "\n</svg>";
-    return file_put_contents($svgPath, $svg) !== false;
+    return @file_put_contents($svgPath, $svg) !== false;
 }
 
 function extraerTresPaletas($pngPath) {
@@ -234,7 +249,6 @@ function extraerTresPaletas($pngPath) {
             $g = ($rgba >> 8) & 0xFF;
             $b = $rgba & 0xFF;
 
-            // Ignorar casi blancos o casi negros puros si hay otros colores
             $rQ = min(255, (int)(round($r / 24) * 24));
             $gQ = min(255, (int)(round($g / 24) * 24));
             $bQ = min(255, (int)(round($b / 24) * 24));
@@ -247,18 +261,13 @@ function extraerTresPaletas($pngPath) {
     arsort($conteos);
     $top = array_keys(array_slice($conteos, 0, 6, true));
 
-    $primario   = $top[0] ?? '#F97316';
-    $secundario = $top[1] ?? '#1D1D1F';
-    $acento     = $top[2] ?? '#F59E0B';
-    $fondo      = '#F5F5F7';
-
     return [
         [
             'nombre' => 'Paleta Extraída',
-            'primario' => $primario,
-            'secundario' => $secundario,
-            'acento' => $acento,
-            'fondo' => $fondo,
+            'primario' => $top[0] ?? '#F97316',
+            'secundario' => $top[1] ?? '#1D1D1F',
+            'acento' => $top[2] ?? '#F59E0B',
+            'fondo' => '#F5F5F7',
         ]
     ];
 }
@@ -272,144 +281,142 @@ $idParam = isset($_GET['id']) ? (int)$_GET['id'] : 0;
 
 // 1. Listar proyectos
 if ($method === 'GET' && ($action === '' || $action === 'listar')) {
-    $stmt = $pdo->query("
-        SELECT p.*,
-               c.nombre AS cliente_nombre,
-               v.nombre AS vendedor_nombre,
-               s.nombre AS servicio_nombre
-        FROM proyectos p
-        LEFT JOIN clientes c ON c.id = p.cliente_id
-        LEFT JOIN vendedores v ON v.id = p.vendedor_id
-        LEFT JOIN servicios s ON s.id = p.servicio_id
-        ORDER BY p.id DESC
-    ");
-    echo json_encode($stmt->fetchAll());
-    exit();
+    try {
+        $stmt = $pdo->query("
+            SELECT p.*,
+                   c.nombre AS cliente_nombre,
+                   v.nombre AS vendedor_nombre,
+                   s.nombre AS servicio_nombre
+            FROM proyectos p
+            LEFT JOIN clientes c ON c.id = p.cliente_id
+            LEFT JOIN vendedores v ON v.id = p.vendedor_id
+            LEFT JOIN servicios s ON s.id = p.servicio_id
+            ORDER BY p.id DESC
+        ");
+        responderJSON($stmt->fetchAll());
+    } catch (Throwable $e) {
+        responderJSON(["error" => "Error al listar proyectos: " . $e->getMessage()], 500);
+    }
 }
 
 // 2. Obtener detalle de 1 proyecto
 if ($method === 'GET' && $action === 'detalle' && $idParam > 0) {
-    $stmt = $pdo->prepare("
-        SELECT p.*,
-               c.nombre AS cliente_nombre,
-               v.nombre AS vendedor_nombre,
-               s.nombre AS servicio_nombre
-        FROM proyectos p
-        LEFT JOIN clientes c ON c.id = p.cliente_id
-        LEFT JOIN vendedores v ON v.id = p.vendedor_id
-        LEFT JOIN servicios s ON s.id = p.servicio_id
-        WHERE p.id = ?
-        LIMIT 1
-    ");
-    $stmt->execute([$idParam]);
-    $row = $stmt->fetch();
-    if (!$row) {
-        http_response_code(404);
-        echo json_encode(["error" => "Proyecto no encontrado"]);
-        exit();
+    try {
+        $stmt = $pdo->prepare("
+            SELECT p.*,
+                   c.nombre AS cliente_nombre,
+                   v.nombre AS vendedor_nombre,
+                   s.nombre AS servicio_nombre
+            FROM proyectos p
+            LEFT JOIN clientes c ON c.id = p.cliente_id
+            LEFT JOIN vendedores v ON v.id = p.vendedor_id
+            LEFT JOIN servicios s ON s.id = p.servicio_id
+            WHERE p.id = ?
+            LIMIT 1
+        ");
+        $stmt->execute([$idParam]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            responderJSON(["error" => "Proyecto no encontrado"], 404);
+        }
+        responderJSON($row);
+    } catch (Throwable $e) {
+        responderJSON(["error" => "Error al cargar detalle: " . $e->getMessage()], 500);
     }
-    echo json_encode($row);
-    exit();
 }
 
 // 3. Guardar datos de un paso (POST JSON)
 if ($method === 'POST' && $action === 'guardar_paso') {
-    $input = json_decode(file_get_contents("php://input"), true) ?? [];
-    $id = (int)($input['id'] ?? 0);
-    if ($id <= 0) {
-        http_response_code(400);
-        echo json_encode(["error" => "ID de proyecto inválido"]);
-        exit();
-    }
-
-    $campos = [];
-    $valores = [];
-    $permitidos = [
-        'dominio', 'rubro', 'descripcion_negocio', 'referencia_visual',
-        'paletas_colores_json', 'paso_actual', 'estado', 'notas_aprobacion'
-    ];
-    foreach ($permitidos as $c) {
-        if (array_key_exists($c, $input)) {
-            $campos[] = "$c = ?";
-            $valores[] = is_array($input[$c]) ? json_encode($input[$c], JSON_UNESCAPED_UNICODE) : $input[$c];
+    try {
+        $input = json_decode(file_get_contents("php://input"), true) ?? [];
+        $id = (int)($input['id'] ?? 0);
+        if ($id <= 0) {
+            responderJSON(["error" => "ID de proyecto inválido"], 400);
         }
-    }
 
-    if (empty($campos)) {
-        echo json_encode(["ok" => true]);
-        exit();
-    }
+        $campos = [];
+        $valores = [];
+        $permitidos = [
+            'dominio', 'rubro', 'descripcion_negocio', 'referencia_visual',
+            'paletas_colores_json', 'paso_actual', 'estado', 'notas_aprobacion'
+        ];
+        foreach ($permitidos as $c) {
+            if (array_key_exists($c, $input)) {
+                $campos[] = "$c = ?";
+                $valores[] = is_array($input[$c]) ? json_encode($input[$c], JSON_UNESCAPED_UNICODE) : $input[$c];
+            }
+        }
 
-    $valores[] = $id;
-    $sql = "UPDATE proyectos SET " . implode(', ', $campos) . " WHERE id = ?";
-    $pdo->prepare($sql)->execute($valores);
-    echo json_encode(["ok" => true]);
-    exit();
+        if (empty($campos)) {
+            responderJSON(["ok" => true]);
+        }
+
+        $valores[] = $id;
+        $sql = "UPDATE proyectos SET " . implode(', ', $campos) . " WHERE id = ?";
+        $pdo->prepare($sql)->execute($valores);
+        responderJSON(["ok" => true]);
+    } catch (Throwable $e) {
+        responderJSON(["error" => "Error al guardar paso: " . $e->getMessage()], 500);
+    }
 }
 
 // 4. Subir logo -> Limpiar fondo por código -> Vectorizar -> Extraer paleta -> Devolver Base64
 if ($method === 'POST' && $action === 'procesar_logo') {
-    $id = (int)($_POST['id'] ?? 0);
-    if ($id <= 0 || empty($_FILES['logo']['tmp_name'])) {
-        http_response_code(400);
-        echo json_encode(["error" => "ID de proyecto y archivo de logo requeridos"]);
-        exit();
+    try {
+        $id = (int)($_POST['id'] ?? 0);
+        if ($id <= 0 || empty($_FILES['logo']['tmp_name'])) {
+            responderJSON(["error" => "ID de proyecto y archivo de logo requeridos"], 400);
+        }
+
+        if (!extension_loaded('gd')) {
+            responderJSON(["error" => "El servidor PHP no tiene activa la extensión GD (imagecreatefrompng)."], 500);
+        }
+
+        if (!is_dir($UPLOAD_DIR)) {
+            @mkdir($UPLOAD_DIR, 0777, true);
+        }
+
+        $slug = 'proj_' . $id . '_' . uniqid();
+        $origName = $slug . '_orig.png';
+        $procName = $slug . '_vector_sin_fondo.png';
+        $svgName  = $slug . '_vector.svg';
+
+        if (!@move_uploaded_file($_FILES['logo']['tmp_name'], $UPLOAD_DIR . $origName)) {
+            responderJSON(["error" => "No se pudo guardar el archivo en $UPLOAD_DIR (revisa permisos de carpeta)."], 500);
+        }
+
+        if (!procesarLogoSinIA($UPLOAD_DIR . $origName, $UPLOAD_DIR . $procName, 42)) {
+            responderJSON(["error" => "Formato de imagen no válido o dañado. Usa PNG, JPG, GIF o WEBP."], 500);
+        }
+
+        vectorizarYMejorarColoresPNG($UPLOAD_DIR . $procName);
+        generarLogoVectorizadoSVG($UPLOAD_DIR . $procName, $UPLOAD_DIR . $svgName, 90);
+        $paletas = extraerTresPaletas($UPLOAD_DIR . $procName);
+
+        $logoOrigUrl = $BASE_URL . $origName;
+        $logoProcUrl = $BASE_URL . $procName;
+        $logoSvgUrl  = $BASE_URL . $svgName;
+        $paletasJson = json_encode($paletas, JSON_UNESCAPED_UNICODE);
+
+        $pdo->prepare("
+            UPDATE proyectos
+            SET logo_original_url = ?, logo_procesado_url = ?, logo_svg_url = ?, paletas_colores_json = ?
+            WHERE id = ?
+        ")->execute([$logoOrigUrl, $logoProcUrl, $logoSvgUrl, $paletasJson, $id]);
+
+        $pngBase64 = base64_encode((string)@file_get_contents($UPLOAD_DIR . $procName));
+
+        responderJSON([
+            "ok" => true,
+            "logo_original_url" => $logoOrigUrl,
+            "logo_procesado_url" => $logoProcUrl,
+            "logo_svg_url" => $logoSvgUrl,
+            "logo_base64" => $pngBase64,
+            "paletas" => $paletas
+        ]);
+    } catch (Throwable $e) {
+        responderJSON(["error" => "Error al procesar logo: " . $e->getMessage()], 500);
     }
-
-    if (!extension_loaded('gd')) {
-        http_response_code(500);
-        echo json_encode(["error" => "El servidor PHP no tiene activa la extensión GD (imagecreatefrompng)."]);
-        exit();
-    }
-
-    if (!is_dir($UPLOAD_DIR)) {
-        @mkdir($UPLOAD_DIR, 0777, true);
-    }
-
-    $slug = 'proj_' . $id . '_' . uniqid();
-    $origName = $slug . '_orig.png';
-    $procName = $slug . '_vector_sin_fondo.png';
-    $svgName  = $slug . '_vector.svg';
-
-    if (!move_uploaded_file($_FILES['logo']['tmp_name'], $UPLOAD_DIR . $origName)) {
-        http_response_code(500);
-        echo json_encode(["error" => "No se pudo guardar el archivo en $UPLOAD_DIR (revisa permisos de carpeta)."]);
-        exit();
-    }
-
-    if (!procesarLogoSinIA($UPLOAD_DIR . $origName, $UPLOAD_DIR . $procName, 42)) {
-        http_response_code(500);
-        echo json_encode(["error" => "Formato de imagen no válido o dañado. Usa PNG, JPG, GIF o WEBP."]);
-        exit();
-    }
-
-    vectorizarYMejorarColoresPNG($UPLOAD_DIR . $procName);
-    generarLogoVectorizadoSVG($UPLOAD_DIR . $procName, $UPLOAD_DIR . $svgName, 90);
-    $paletas = extraerTresPaletas($UPLOAD_DIR . $procName);
-
-    $logoOrigUrl = $BASE_URL . $origName;
-    $logoProcUrl = $BASE_URL . $procName;
-    $logoSvgUrl  = $BASE_URL . $svgName;
-    $paletasJson = json_encode($paletas, JSON_UNESCAPED_UNICODE);
-
-    $pdo->prepare("
-        UPDATE proyectos
-        SET logo_original_url = ?, logo_procesado_url = ?, logo_svg_url = ?, paletas_colores_json = ?
-        WHERE id = ?
-    ")->execute([$logoOrigUrl, $logoProcUrl, $logoSvgUrl, $paletasJson, $id]);
-
-    $pngBase64 = base64_encode(file_get_contents($UPLOAD_DIR . $procName));
-
-    echo json_encode([
-        "ok" => true,
-        "logo_original_url" => $logoOrigUrl,
-        "logo_procesado_url" => $logoProcUrl,
-        "logo_svg_url" => $logoSvgUrl,
-        "logo_base64" => $pngBase64,
-        "paletas" => $paletas
-    ]);
-    exit();
 }
 
-http_response_code(404);
-echo json_encode(["error" => "Acción no encontrada"]);
+responderJSON(["error" => "Acción no encontrada"], 404);
