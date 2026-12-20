@@ -1,4 +1,7 @@
 <?php
+ini_set('display_errors', '0');
+error_reporting(E_ALL);
+
 header("Access-Control-Allow-Origin: *");
 header("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS");
 header("Access-Control-Allow-Headers: Content-Type, Authorization");
@@ -9,12 +12,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit();
 }
 
-require_once 'db.php'; // Tu archivo de conexión PDO ($pdo)
+$host = getenv('DB_HOST') ?: 'nuevoproyecto_base_de_datos';
+$db   = getenv('DB_NAME') ?: 'naranja_dashboard';
+$user = getenv('DB_USER') ?: 'oefresca';
+$pass = getenv('DB_PASS') ?: 'Oefs18009147$';
+
+try {
+    $pdo = new PDO("mysql:host=$host;dbname=$db;charset=utf8mb4", $user, $pass, [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
+    ]);
+} catch (PDOException $e) {
+    http_response_code(500);
+    echo json_encode(["error" => "Error de conexión a la base de datos: " . $e->getMessage()]);
+    exit();
+}
 
 $UPLOAD_DIR = __DIR__ . '/uploads/logos/';
 $BASE_URL = 'https://api.lanaranjamarketing.com/uploads/logos/';
 if (!file_exists($UPLOAD_DIR)) {
-    mkdir($UPLOAD_DIR, 0775, true);
+    @mkdir($UPLOAD_DIR, 0775, true);
 }
 
 $method = $_SERVER['REQUEST_METHOD'];
@@ -24,21 +41,22 @@ $action = $_GET['action'] ?? '';
  * 1. Eliminar fondo por código (sin IA) usando GD y redimensionar a 1080x1080
  */
 function procesarLogoSinIA($tmpPath, $destPath, $tolerancia = 35) {
-    $info = getimagesize($tmpPath);
+    if (!extension_loaded('gd')) return false;
+    $info = @getimagesize($tmpPath);
     if (!$info) return false;
 
     $mime = $info['mime'];
     switch ($mime) {
-        case 'image/png':  $src = imagecreatefrompng($tmpPath); break;
-        case 'image/jpeg': $src = imagecreatefromjpeg($tmpPath); break;
-        case 'image/webp': $src = imagecreatefromwebp($tmpPath); break;
+        case 'image/png':  $src = @imagecreatefrompng($tmpPath); break;
+        case 'image/jpeg': $src = @imagecreatefromjpeg($tmpPath); break;
+        case 'image/webp': $src = @imagecreatefromwebp($tmpPath); break;
         default: return false;
     }
+    if (!$src) return false;
 
     $w = imagesx($src);
     $h = imagesy($src);
 
-    // Convertir a truecolor con alpha
     $work = imagecreatetruecolor($w, $h);
     imagealphablending($work, false);
     imagesavealpha($work, true);
@@ -46,13 +64,11 @@ function procesarLogoSinIA($tmpPath, $destPath, $tolerancia = 35) {
     imagefill($work, 0, 0, $transparent);
     imagecopy($work, $src, 0, 0, 0, 0, $w, $h);
 
-    // Detectar color de fondo muestreando la esquina superior izquierda
     $bgRgb = imagecolorat($work, 0, 0);
     $bgR = ($bgRgb >> 16) & 0xFF;
     $bgG = ($bgRgb >> 8) & 0xFF;
     $bgB = $bgRgb & 0xFF;
 
-    // Eliminar píxeles similares al fondo
     for ($x = 0; $x < $w; $x++) {
         for ($y = 0; $y < $h; $y++) {
             $rgb = imagecolorat($work, $x, $y);
@@ -70,7 +86,6 @@ function procesarLogoSinIA($tmpPath, $destPath, $tolerancia = 35) {
         }
     }
 
-    // Lienzo final 1080x1080 centrado manteniendo proporción
     $canvasSize = 1080;
     $final = imagecreatetruecolor($canvasSize, $canvasSize);
     imagealphablending($final, false);
@@ -97,18 +112,19 @@ function procesarLogoSinIA($tmpPath, $destPath, $tolerancia = 35) {
  * 2. Extraer 3 paletas de colores desde el logo procesado (sin IA)
  */
 function extraerTresPaletas($pngPath) {
-    $img = imagecreatefrompng($pngPath);
+    if (!extension_loaded('gd') || !file_exists($pngPath)) return [];
+    $img = @imagecreatefrompng($pngPath);
+    if (!$img) return [];
     $w = imagesx($img);
     $h = imagesy($img);
     $counts = [];
 
-    // Muestreo en grilla para alto rendimiento
     $step = max(1, (int)(min($w, $h) / 60));
     for ($x = 0; $x < $w; $x += $step) {
         for ($y = 0; $y < $h; $y += $step) {
             $rgba = imagecolorat($img, $x, $y);
             $a = ($rgba >> 24) & 0x7F;
-            if ($a > 60) continue; // Ignorar transparentes
+            if ($a > 60) continue;
 
             $r = (int)(round((($rgba >> 16) & 0xFF) / 24) * 24);
             $g = (int)(round((($rgba >> 8) & 0xFF) / 24) * 24);
@@ -188,14 +204,19 @@ Requisitos:
 // ======================= RUTAS =======================
 
 if ($method === 'GET') {
-    $stmt = $pdo->query("
-        SELECT p.*, u.nombre AS cliente_nombre, v.nombre AS vendedor_nombre
-        FROM proyectos p
-        LEFT JOIN usuarios u ON p.cliente_id = u.id
-        LEFT JOIN vendedores v ON p.vendedor_id = v.id
-        ORDER BY p.creado_en DESC
-    ");
-    echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
+    try {
+        $stmt = $pdo->query("
+            SELECT p.*, c.nombre AS cliente_nombre, v.nombre AS vendedor_nombre
+            FROM proyectos p
+            LEFT JOIN clientes c ON p.cliente_id = c.id
+            LEFT JOIN vendedores v ON p.vendedor_id = v.id
+            ORDER BY p.creado_en DESC
+        ");
+        echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
+    } catch (PDOException $e) {
+        http_response_code(500);
+        echo json_encode(["error" => "Error al listar proyectos: " . $e->getMessage()]);
+    }
     exit();
 }
 
@@ -208,14 +229,12 @@ if ($method === 'POST' && $action === 'crear') {
     $rubro = trim($_POST['rubro'] ?? '');
     $seccionesJson = $_POST['secciones_json'] ?? '{}';
 
-    // Validar extensión de dominio permitida
     if (!preg_match('/^[a-z0-9-]+(\.com|\.org|\.online|\.app)$/', $dominio)) {
         http_response_code(400);
         echo json_encode(["error" => "El dominio solo puede terminar en .com, .org, .online o .app"]);
         exit();
     }
 
-    // Buscar vendedor por código de afiliado
     $vendedorId = null;
     if ($codigoVendedor !== '') {
         $stV = $pdo->prepare("SELECT id FROM vendedores WHERE codigo_afiliado = ? AND activo = 1 LIMIT 1");
@@ -224,7 +243,6 @@ if ($method === 'POST' && $action === 'crear') {
         if ($vRow) $vendedorId = (int)$vRow['id'];
     }
 
-    // Obtener precio y comisión desde la tabla servicios (promoción)
     $stS = $pdo->prepare("SELECT precio, comision_porcentaje FROM servicios WHERE nombre LIKE ? LIMIT 1");
     $stS->execute(["%$tipo%"]);
     $sRow = $stS->fetch(PDO::FETCH_ASSOC);
@@ -232,7 +250,6 @@ if ($method === 'POST' && $action === 'crear') {
     $comPorc = $sRow ? (float)$sRow['comision_porcentaje'] : 10.00;
     $comMonto = round($precio * ($comPorc / 100), 2);
 
-    // Subir, quitar fondo, redimensionar 1080x1080 y extraer 3 paletas
     $logoOrigUrl = null;
     $logoProcUrl = null;
     $paletas = [];
@@ -252,44 +269,49 @@ if ($method === 'POST' && $action === 'crear') {
 
     $paletasJson = json_encode($paletas, JSON_UNESCAPED_UNICODE);
 
-    $stmt = $pdo->prepare("
-        INSERT INTO proyectos (
-            cliente_id, vendedor_id, codigo_vendedor, tipo_promocion, dominio, rubro,
-            logo_original_url, logo_procesado_url, paletas_colores_json, secciones_json,
-            precio_proyecto, comision_porcentaje, comision_monto, estado
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recoleccion')
-    ");
-    $stmt->execute([
-        $clienteId, $vendedorId, $codigoVendedor, $tipo, $dominio, $rubro,
-        $logoOrigUrl, $logoProcUrl, $paletasJson, $seccionesJson,
-        $precio, $comPorc, $comMonto
-    ]);
+    try {
+        $stmt = $pdo->prepare("
+            INSERT INTO proyectos (
+                cliente_id, vendedor_id, codigo_vendedor, tipo_promocion, dominio, rubro,
+                logo_original_url, logo_procesado_url, paletas_colores_json, secciones_json,
+                precio_proyecto, comision_porcentaje, comision_monto, estado
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recoleccion')
+        ");
+        $stmt->execute([
+            $clienteId, $vendedorId, $codigoVendedor, $tipo, $dominio, $rubro,
+            $logoOrigUrl, $logoProcUrl, $paletasJson, $seccionesJson,
+            $precio, $comPorc, $comMonto
+        ]);
 
-    $id = $pdo->lastInsertId();
-    $prompt = construirPromptDiseno([
-        'tipo_promocion' => $tipo,
-        'dominio' => $dominio,
-        'rubro' => $rubro,
-        'logo_procesado_url' => $logoProcUrl,
-        'paletas_colores_json' => $paletasJson,
-        'secciones_json' => $seccionesJson
-    ]);
+        $id = $pdo->lastInsertId();
+        $prompt = construirPromptDiseno([
+            'tipo_promocion' => $tipo,
+            'dominio' => $dominio,
+            'rubro' => $rubro,
+            'logo_procesado_url' => $logoProcUrl,
+            'paletas_colores_json' => $paletasJson,
+            'secciones_json' => $seccionesJson
+        ]);
 
-    $pdo->prepare("UPDATE proyectos SET prompt_generado = ? WHERE id = ?")->execute([$prompt, $id]);
+        $pdo->prepare("UPDATE proyectos SET prompt_generado = ? WHERE id = ?")->execute([$prompt, $id]);
 
-    echo json_encode([
-        "ok" => true,
-        "id" => $id,
-        "logo_procesado_url" => $logoProcUrl,
-        "paletas" => $paletas,
-        "prompt_generado" => $prompt
-    ]);
+        echo json_encode([
+            "ok" => true,
+            "id" => $id,
+            "logo_procesado_url" => $logoProcUrl,
+            "paletas" => $paletas,
+            "prompt_generado" => $prompt
+        ]);
+    } catch (PDOException $e) {
+        http_response_code(500);
+        echo json_encode(["error" => "Error al crear proyecto: " . $e->getMessage()]);
+    }
     exit();
 }
 
 // Actualizar estado (selección de diseño, pago, publicación)
 if ($method === 'PUT' && $action === 'estado') {
-    $data = json_decode(file_get_contents('php://input'), true);
+    $data = json_decode(file_get_contents('php://input'), true) ?? [];
     $id = (int)($data['id'] ?? 0);
     $estado = $data['estado'] ?? '';
     $diseno = isset($data['diseno_seleccionado']) ? (int)$data['diseno_seleccionado'] : null;
@@ -303,9 +325,18 @@ if ($method === 'PUT' && $action === 'estado') {
     if ($pagado !== null) { $fields[] = "pagado = ?"; $params[] = $pagado; }
     if ($urlFinal !== null) { $fields[] = "url_web_final = ?"; $params[] = $urlFinal; }
 
+    if (empty($fields) || $id <= 0) {
+        http_response_code(400);
+        echo json_encode(["error" => "Datos incompletos para actualizar"]);
+        exit();
+    }
+
     $params[] = $id;
     $pdo->prepare("UPDATE proyectos SET " . implode(', ', $fields) . " WHERE id = ?")->execute($params);
 
     echo json_encode(["ok" => true]);
     exit();
 }
+
+http_response_code(404);
+echo json_encode(["error" => "Acción no encontrada"]);
