@@ -104,6 +104,10 @@ if ($recurso === 'servicios') {
             if ($tr) $categoria = $tr['nombre'];
         }
 
+        $comisionPct = isset($input['comision_porcentaje']) && $input['comision_porcentaje'] !== ''
+            ? (float)str_replace(',', '.', (string)$input['comision_porcentaje'])
+            : 10.0;
+
         $stmt = $pdo->prepare("
             INSERT INTO servicios (nombre, categoria, tipo_servicio_id, descripcion, incluye_json, precio, comision_porcentaje, limite_por_cliente, ciclo, activo)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -114,8 +118,8 @@ if ($recurso === 'servicios') {
             $tipoId,
             trim($input['descripcion'] ?? ''),
             json_encode($incluye, JSON_UNESCAPED_UNICODE),
-            (float)($input['precio'] ?? 0),
-            isset($input['comision_porcentaje']) ? (float)$input['comision_porcentaje'] : 10,
+            (float)str_replace(',', '.', (string)($input['precio'] ?? 0)),
+            $comisionPct,
             $limite,
             $input['ciclo'] ?? 'mensual',
             isset($input['activo']) ? (int)$input['activo'] : 1
@@ -142,6 +146,15 @@ if ($recurso === 'servicios') {
             if ($tr) $categoria = $tr['nombre'];
         }
 
+        // Conservar la comisión actual si no se envía o llega vacía
+        if (!isset($input['comision_porcentaje']) || $input['comision_porcentaje'] === '') {
+            $stCom = $pdo->prepare("SELECT comision_porcentaje FROM servicios WHERE id = ?");
+            $stCom->execute([$sid]);
+            $comisionPct = (float)($stCom->fetchColumn() ?: 0);
+        } else {
+            $comisionPct = (float)str_replace(',', '.', (string)$input['comision_porcentaje']);
+        }
+
         $stmt = $pdo->prepare("
             UPDATE servicios
             SET nombre = ?, categoria = ?, tipo_servicio_id = ?, descripcion = ?, incluye_json = ?,
@@ -154,8 +167,8 @@ if ($recurso === 'servicios') {
             $tipoId,
             trim($input['descripcion'] ?? ''),
             json_encode($incluye, JSON_UNESCAPED_UNICODE),
-            (float)($input['precio'] ?? 0),
-            isset($input['comision_por_centaje']) ? (float)$input['comision_por_centaje'] : 0,
+            (float)str_replace(',', '.', (string)($input['precio'] ?? 0)),
+            $comisionPct,
             $limite,
             $input['ciclo'] ?? 'mensual',
             isset($input['activo']) ? (int)$input['activo'] : 1,
@@ -211,6 +224,10 @@ if ($recurso === 'promociones') {
             exit;
         }
 
+        $comisionPct = isset($input['comision_porcentaje']) && $input['comision_porcentaje'] !== ''
+            ? (float)str_replace(',', '.', (string)$input['comision_porcentaje'])
+            : 10.0;
+
         try {
             $pdo->beginTransaction();
             $stmt = $pdo->prepare("
@@ -220,8 +237,8 @@ if ($recurso === 'promociones') {
             $stmt->execute([
                 $nombre,
                 trim($input['descripcion'] ?? ''),
-                (float)($input['precio_final'] ?? 0),
-                isset($input['comision_porcentaje']) ? (float)$input['comision_por_centaje'] : 10,
+                (float)str_replace(',', '.', (string)($input['precio_final'] ?? 0)),
+                $comisionPct,
                 $input['ciclo'] ?? 'unico',
                 $limite,
                 isset($input['activo']) ? (int)$input['activo'] : 1
@@ -252,6 +269,15 @@ if ($recurso === 'promociones') {
             ? (int)$input['limite_por_cliente']
             : null;
 
+        // Conservar la comisión actual si no se envía o llega vacía
+        if (!isset($input['comision_porcentaje']) || $input['comision_porcentaje'] === '') {
+            $stCom = $pdo->prepare("SELECT comision_porcentaje FROM promociones WHERE id = ?");
+            $stCom->execute([$pid]);
+            $comisionPct = (float)($stCom->fetchColumn() ?: 0);
+        } else {
+            $comisionPct = (float)str_replace(',', '.', (string)$input['comision_porcentaje']);
+        }
+
         try {
             $pdo->beginTransaction();
             $stmt = $pdo->prepare("
@@ -262,8 +288,8 @@ if ($recurso === 'promociones') {
             $stmt->execute([
                 trim($input['nombre'] ?? ''),
                 trim($input['descripcion'] ?? ''),
-                (float)($input['precio_final'] ?? 0),
-                isset($input['comision_por_centaje']) ? (float)$input['comision_por_centaje'] : 0,
+                (float)str_replace(',', '.', (string)($input['precio_final'] ?? 0)),
+                $comisionPct,
                 $input['ciclo'] ?? 'unico',
                 $limite,
                 isset($input['activo']) ? (int)$input['activo'] : 1,
@@ -467,7 +493,7 @@ if ($recurso === 'cliente_servicios') {
     if ($method === 'POST') {
         $clienteId  = (int)$input['cliente_id'];
         $servicioId = (int)$input['servicio_id'];
-        $precio     = (float)($input['precio_acordado'] ?? 0);
+        $precio     = (float)str_replace(',', '.', (string)($input['precio_acordado'] ?? 0));
         $vendedorId = !empty($input['vendedor_id']) ? (int)$input['vendedor_id'] : null;
 
         $stmtSrv = $pdo->prepare("SELECT nombre, comision_porcentaje, limite_por_cliente FROM servicios WHERE id = ? LIMIT 1");
@@ -527,7 +553,7 @@ if ($recurso === 'cliente_servicios') {
         ");
         $stmt->execute([
             $input['estado'] ?? 'activo',
-            (float)($input['precio_acordado'] ?? 0),
+            (float)str_replace(',', '.', (string)($input['precio_acordado'] ?? 0)),
             $input['fecha_renovacion'] ?? '',
             trim($input['notas'] ?? ''),
             $csid
