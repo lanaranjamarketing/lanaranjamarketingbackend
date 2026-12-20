@@ -170,6 +170,75 @@ function extraerTresPaletas($pngPath) {
 }
 
 /**
+ * 2b. Mejorar colores (saturación/contraste) y generar versión vectorizada SVG por código (sin IA)
+ */
+function generarLogoVectorizadoSVG($pngPath, $svgDestPath, $maxCols = 90) {
+    if (!extension_loaded('gd') || !file_exists($pngPath)) return false;
+    $img = @imagecreatefrompng($pngPath);
+    if (!$img) return false;
+
+    $w = imagesx($img);
+    $h = imagesy($img);
+    $step = max(1, (int)floor($w / $maxCols));
+    $outW = (int)ceil($w / $step);
+    $outH = (int)ceil($h / $step);
+
+    $rects = '';
+    for ($y = 0; $y < $h; $y += $step) {
+        $runColor = null;
+        $runStart = 0;
+        $runLen = 0;
+
+        for ($x = 0; $x < $w; $x += $step) {
+            $rgba = imagecolorat($img, $x, $y);
+            $a = ($rgba >> 24) & 0x7F;
+
+            if ($a > 90) {
+                $hex = null;
+            } else {
+                $r = ($rgba >> 16) & 0xFF;
+                $g = ($rgba >> 8) & 0xFF;
+                $b = $rgba & 0xFF;
+
+                // Mejora de vibrancia/contraste de color
+                $avg = ($r + $g + $b) / 3;
+                $r = (int)max(0, min(255, $avg + ($r - $avg) * 1.18));
+                $g = (int)max(0, min(255, $avg + ($g - $avg) * 1.18));
+                $b = (int)max(0, min(255, $avg + ($b - $avg) * 1.18));
+
+                $r = min(255, (int)(round($r / 16) * 16));
+                $g = min(255, (int)(round($g / 16) * 16));
+                $b = min(255, (int)(round($b / 16) * 16));
+                $hex = sprintf('#%02X%02X%02X', $r, $g, $b);
+            }
+
+            if ($hex === $runColor && $hex !== null) {
+                $runLen++;
+            } else {
+                if ($runColor !== null && $runLen > 0) {
+                    $ry = (int)($y / $step);
+                    $rects .= "<rect x=\"{$runStart}\" y=\"{$ry}\" width=\"{$runLen}\" height=\"1\" fill=\"{$runColor}\"/>";
+                }
+                $runColor = $hex;
+                $runStart = (int)($x / $step);
+                $runLen = ($hex !== null) ? 1 : 0;
+            }
+        }
+        if ($runColor !== null && $runLen > 0) {
+            $ry = (int)($y / $step);
+            $rects .= "<rect x=\"{$runStart}\" y=\"{$ry}\" width=\"{$runLen}\" height=\"1\" fill=\"{$runColor}\"/>";
+        }
+    }
+    imagedestroy($img);
+
+    $svg = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+         . "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {$outW} {$outH}\" shape-rendering=\"crispEdges\">\n"
+         . $rects . "\n</svg>";
+    file_put_contents($svgDestPath, $svg);
+    return true;
+}
+
+/**
  * 3. Generar Prompt maestro para crear 3 diseños HTML
  */
 function construirPromptDiseno($p) {
@@ -252,17 +321,21 @@ if ($method === 'POST' && $action === 'crear') {
 
     $logoOrigUrl = null;
     $logoProcUrl = null;
+    $logoSvgUrl  = null;
     $paletas = [];
 
     if (!empty($_FILES['logo']['tmp_name'])) {
         $slug = uniqid('logo_');
         $origName = $slug . '_orig.png';
         $procName = $slug . '_1080.png';
+        $svgName  = $slug . '_vector.svg';
         move_uploaded_file($_FILES['logo']['tmp_name'], $UPLOAD_DIR . $origName);
 
         if (procesarLogoSinIA($UPLOAD_DIR . $origName, $UPLOAD_DIR . $procName, 38)) {
             $logoOrigUrl = $BASE_URL . $origName;
             $logoProcUrl = $BASE_URL . $procName;
+            generarLogoVectorizadoSVG($UPLOAD_DIR . $procName, $UPLOAD_DIR . $svgName, 90);
+            $logoSvgUrl = $BASE_URL . $svgName;
             $paletas = extraerTresPaletas($UPLOAD_DIR . $procName);
         }
     }
@@ -273,13 +346,13 @@ if ($method === 'POST' && $action === 'crear') {
         $stmt = $pdo->prepare("
             INSERT INTO proyectos (
                 cliente_id, vendedor_id, codigo_vendedor, tipo_promocion, dominio, rubro,
-                logo_original_url, logo_procesado_url, paletas_colores_json, secciones_json,
+                logo_original_url, logo_procesado_url, logo_svg_url, paletas_colores_json, secciones_json,
                 precio_proyecto, comision_porcentaje, comision_monto, estado
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recoleccion')
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recoleccion')
         ");
         $stmt->execute([
             $clienteId, $vendedorId, $codigoVendedor, $tipo, $dominio, $rubro,
-            $logoOrigUrl, $logoProcUrl, $paletasJson, $seccionesJson,
+            $logoOrigUrl, $logoProcUrl, $logoSvgUrl, $paletasJson, $seccionesJson,
             $precio, $comPorc, $comMonto
         ]);
 
@@ -299,6 +372,7 @@ if ($method === 'POST' && $action === 'crear') {
             "ok" => true,
             "id" => $id,
             "logo_procesado_url" => $logoProcUrl,
+            "logo_svg_url" => $logoSvgUrl,
             "paletas" => $paletas,
             "prompt_generado" => $prompt
         ]);
@@ -306,6 +380,81 @@ if ($method === 'POST' && $action === 'crear') {
         http_response_code(500);
         echo json_encode(["error" => "Error al crear proyecto: " . $e->getMessage()]);
     }
+    exit();
+}
+
+// Endpoint: subir y vectorizar logo + extraer paleta en proyecto existente
+if ($method === 'POST' && $action === 'procesar_logo') {
+    $id = (int)($_POST['id'] ?? 0);
+    if ($id <= 0 || empty($_FILES['logo']['tmp_name'])) {
+        http_response_code(400);
+        echo json_encode(["error" => "ID de proyecto y archivo de logo requeridos"]);
+        exit();
+    }
+
+    $slug = 'proj_' . $id . '_' . uniqid();
+    $origName = $slug . '_orig.png';
+    $procName = $slug . '_1080.png';
+    $svgName  = $slug . '_vector.svg';
+
+    move_uploaded_file($_FILES['logo']['tmp_name'], $UPLOAD_DIR . $origName);
+
+    $logoOrigUrl = $BASE_URL . $origName;
+    $logoProcUrl = null;
+    $logoSvgUrl  = null;
+    $paletas     = [];
+
+    if (procesarLogoSinIA($UPLOAD_DIR . $origName, $UPLOAD_DIR . $procName, 38)) {
+        $logoProcUrl = $BASE_URL . $procName;
+        generarLogoVectorizadoSVG($UPLOAD_DIR . $procName, $UPLOAD_DIR . $svgName, 90);
+        $logoSvgUrl = $BASE_URL . $svgName;
+        $paletas = extraerTresPaletas($UPLOAD_DIR . $procName);
+    }
+
+    $paletasJson = json_encode($paletas, JSON_UNESCAPED_UNICODE);
+    $pdo->prepare("
+        UPDATE proyectos
+        SET logo_original_url = ?, logo_procesado_url = ?, logo_svg_url = ?, paletas_colores_json = ?
+        WHERE id = ?
+    ")->execute([$logoOrigUrl, $logoProcUrl, $logoSvgUrl, $paletasJson, $id]);
+
+    echo json_encode([
+        "ok" => true,
+        "logo_original_url" => $logoOrigUrl,
+        "logo_procesado_url" => $logoProcUrl,
+        "logo_svg_url" => $logoSvgUrl,
+        "paletas" => $paletas
+    ]);
+    exit();
+}
+
+// Endpoint: guardar avances de cualquier paso (descripción, deseo visual, paleta editada, etc.)
+if ($method === 'PUT' && $action === 'guardar_paso') {
+    $data = json_decode(file_get_contents('php://input'), true) ?? [];
+    $id = (int)($data['id'] ?? 0);
+    if ($id <= 0) {
+        http_response_code(400);
+        echo json_encode(["error" => "ID inválido"]);
+        exit();
+    }
+
+    $permitidos = [
+        'dominio', 'rubro', 'descripcion_negocio', 'deseo_visual',
+        'paletas_colores_json', 'estado', 'diseno_seleccionado', 'pagado'
+    ];
+    $fields = [];
+    $params = [];
+    foreach ($permitidos as $col) {
+        if (array_key_exists($col, $data)) {
+            $fields[] = "$col = ?";
+            $params[] = is_array($data[$col]) ? json_encode($data[$col], JSON_UNESCAPED_UNICODE) : $data[$col];
+        }
+    }
+    if (!empty($fields)) {
+        $params[] = $id;
+        $pdo->prepare("UPDATE proyectos SET " . implode(', ', $fields) . " WHERE id = ?")->execute($params);
+    }
+    echo json_encode(["ok" => true]);
     exit();
 }
 
