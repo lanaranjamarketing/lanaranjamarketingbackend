@@ -1,14 +1,29 @@
 FROM php:8.3-apache
 
-# Instalar extensión PDO MySQL
-RUN docker-php-ext-install pdo pdo_mysql
+# 1. Instalar librerías del sistema requeridas por GD (PNG, JPEG, WebP, FreeType)
+RUN apt-get update && apt-get install -y \
+    libpng-dev \
+    libjpeg62-turbo-dev \
+    libwebp-dev \
+    libfreetype6-dev \
+    && rm -rf /var/lib/apt/lists/*
 
-# Habilitar mod_rewrite y cabeceras en Apache
+# 2. Configurar e instalar GD + extensiones PDO MySQL
+RUN docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
+    && docker-php-ext-install -j$(nproc) gd pdo pdo_mysql
+
+# 3. Habilitar mod_rewrite y cabeceras en Apache
 RUN a2enmod rewrite headers
 
-# Copiar los archivos PHP al servidor web
+# 4. Evitar advertencias de ServerName en el arranque de Apache
+RUN echo "ServerName localhost" >> /etc/apache2/apache2.conf
+
+# 5. Copiar los archivos PHP al servidor web
 COPY . /var/www/html/
 
-# Permisos adecuados
-RUN chown -R www-data:www-data /var/www/html
+# 6. Permisos adecuados (incluyendo escritura para /uploads/logos)
+RUN mkdir -p /var/www/html/uploads/logos \
+    && chown -R www-data:www-data /var/www/html \
+    && chmod -R 775 /var/www/html/uploads
+
 EXPOSE 80
