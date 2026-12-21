@@ -51,7 +51,7 @@ $baseDir = dirname($_SERVER['SCRIPT_NAME'] ?? '/');
 $BASE_URL = rtrim($hostUrl . ($baseDir === '/' || $baseDir === '\\' ? '' : $baseDir), '/') . '/uploads/logos/';
 
 // ==========================================================
-// FUNCIONES DE PROCESAMIENTO DE LOGO SIN IA (Puro PHP + GD)
+// FUNCIONES DE PROCESAMIENTO DE LOGO SIN IA (GD + ImageMagick + Potrace)
 // ==========================================================
 
 function procesarLogoSinIA($origenPath, $destinoPngPath, $tolerancia = 42) {
@@ -128,7 +128,7 @@ function procesarLogoSinIA($origenPath, $destinoPngPath, $tolerancia = 42) {
         }
     }
 
-    // Centrar en lienzo 1080x1080 manteniendo proporción
+    // Centrar en lienzo 1080x1080 manteniendo proporción y margen (padding)
     $targetSize = 1080;
     $padding = 90;
     $maxDim = $targetSize - ($padding * 2);
@@ -188,46 +188,169 @@ function vectorizarYMejorarColoresPNG($pngPath) {
     return $ok;
 }
 
-function generarLogoVectorizadoSVG($pngPath, $svgPath, $gridSize = 90) {
-    $im = @imagecreatefrompng($pngPath);
-    if (!$im) return false;
-    $w = imagesx($im);
-    $h = imagesy($im);
+function generarLogoVectorizadoSVG($pngPath, $svgPath, $maxColores = 4) {
+    $tmpDir = dirname($svgPath) . '/tmp_' . uniqid();
+    if (!@mkdir($tmpDir, 0775, true)) {
+        return false;
+    }
 
-    $small = imagecreatetruecolor($gridSize, $gridSize);
-    imagealphablending($small, false);
-    imagesavealpha($small, true);
-    $trans = imagecolorallocatealpha($small, 0, 0, 0, 127);
-    imagefill($small, 0, 0, $trans);
-    imagecopyresampled($small, $im, 0, 0, 0, 0, $gridSize, $gridSize, $w, $h);
-    imagedestroy($im);
+    $hasConvert = !empty(trim((string)@shell_exec('which convert 2>/dev/null')));
+    $hasPotrace = !empty(trim((string)@shell_exec('which potrace 2>/dev/null')));
 
-    $cell = 12;
-    $size = $gridSize * $cell;
-    $rects = [];
+    if ($hasConvert && $hasPotrace) {
+        $upscaled = $tmpDir . '/upscaled.png';
 
-    for ($y = 0; $y < $gridSize; $y++) {
-        for ($x = 0; $x < $gridSize; $x++) {
-            $rgba = imagecolorat($small, $x, $y);
-            $a = ($rgba >> 24) & 0x7F;
-            if ($a > 90) continue;
+        // Paso 1 y 2: Padding + Upscale a 2048px + Suavizado ligero preservando bordes
+        $cmdPrep = sprintf(
+            'convert %s -bordercolor none -border 40 -resize 2048x2048 -median 1x1 +dither %s 2>/dev/null',
+            escapeshellarg($pngPath),
+            escapeshellarg($upscaled)
+        );
+        @exec($cmdPrep);
 
-            $r = min(255, (int)(round((($rgba >> 16) & 0xFF) / 16) * 16));
-            $g = min(255, (int)(round((($rgba >> 8) & 0xFF) / 16) * 16));
-            $b = min(255, (int)(round(($rgba & 0xFF) / 16) * 16));
-            $hex = sprintf("#%02X%02X%02X", $r, $g, $b);
+        if (!file_exists($upscaled)) {
+            $upscaled = $pngPath;
+        }
 
-            $px = $x * $cell;
-            $py = $y * $cell;
-            $rects[] = "<rect x=\"$px\" y=\"$py\" width=\"$cell\" height=\"$cell\" fill=\"$hex\" />";
+        // Paso 3: Detectar colores dominantes reales desde el PNG upscaled
+        $im = @imagecreatefrompng($upscaled);
+        if ($im) {
+            $w = imagesx($im);
+            $h = imagesy($im);
+            $step = max(1, (int)($w / 140));
+            $bins = [];
+
+            for ($x = 0; $x < $w; $x += $step) {
+                for ($y = 0; $y < $h; $y += $step) {
+                    $rgba = imagecolorat($im, $x, $y);
+                    $a = ($rgba >> 24) & 0x7F;
+                    if ($a > 80) continue;
+
+                    $r = ($rgba >> 16) & 0xFF;
+                    $g = ($rgba >> 8) & 0xFF;
+                    $b = $rgba & 0xFF;
+
+                    $rQ = min(255, (int)(round($r / 28) * 28));
+                    $gQ = min(255, (int)(round($g / 28) * 28));
+                    $bQ = min(255, (int)(round($b / 28) * 28));
+                    $hex = sprintf('#%02X%02X%02X', $rQ, $gQ, $bQ);
+
+                    if (!isset($bins[$hex])) {
+                        $bins[$hex] = ['count' => 0, 'r' => $rQ, 'g' => $gQ, 'b' => $bQ];
+                    }
+                    $bins[$hex]['count']++;
+                }
+            }
+
+            uasort($bins, function ($a, $b) {
+                return $b['count'] <=> $a['count'];
+            });
+
+            $coloresCapa = [];
+            foreach ($bins as $hex => $info) {
+                $esDuplicado = false;
+                foreach ($coloresCapa as $c) {
+                    $dist = sqrt(
+                        pow($info['r'] - $c['r'], 2) +
+                        pow($info['g'] - $c['g'], 2) +
+                        pow($info['b'] - $c['b'], 2)
+                    );
+                    if ($dist < 55) {
+                        $esDuplicado = true;
+                        break;
+                    }
+                }
+                if (!$esDuplicado) {
+                    $coloresCapa[] = ['hex' => $hex, 'r' => $info['r'], 'g' => $info['g'], 'b' => $info['b']];
+                    if (count($coloresCapa) >= $maxColores) break;
+                }
+            }
+
+            // Paso 3 y 4: Generar máscara binaria (PBM) por color y trazar con Potrace (curvas Bézier)
+            $svgGroups = [];
+            $viewBox = "0 0 $w $h";
+
+            foreach ($coloresCapa as $idx => $c) {
+                $maskPbm = $tmpDir . "/layer_{$idx}.pbm";
+                $layerSvg = $tmpDir . "/layer_{$idx}.svg";
+
+                $pbmHeader = "P4\n$w $h\n";
+                $bitmapData = '';
+                $hayPixeles = false;
+
+                for ($y = 0; $y < $h; $y++) {
+                    $byte = 0;
+                    $bitCount = 0;
+                    for ($x = 0; $x < $w; $x++) {
+                        $rgba = imagecolorat($im, $x, $y);
+                        $a = ($rgba >> 24) & 0x7F;
+                        $isMatch = false;
+
+                        if ($a <= 80) {
+                            $r = ($rgba >> 16) & 0xFF;
+                            $g = ($rgba >> 8) & 0xFF;
+                            $b = $rgba & 0xFF;
+                            $dist = sqrt(pow($r - $c['r'], 2) + pow($g - $c['g'], 2) + pow($b - $c['b'], 2));
+                            if ($dist <= 65) {
+                                $isMatch = true;
+                                $hayPixeles = true;
+                            }
+                        }
+
+                        $byte = ($byte << 1) | ($isMatch ? 1 : 0);
+                        $bitCount++;
+                        if ($bitCount === 8) {
+                            $bitmapData .= chr($byte);
+                            $byte = 0;
+                            $bitCount = 0;
+                        }
+                    }
+                    if ($bitCount > 0) {
+                        $byte = $byte << (8 - $bitCount);
+                        $bitmapData .= chr($byte);
+                    }
+                }
+
+                if (!$hayPixeles) continue;
+
+                @file_put_contents($maskPbm, $pbmHeader . $bitmapData);
+
+                $cmdPotrace = sprintf(
+                    'potrace -s -t 12 -a 1.25 -O 0.25 -o %s %s 2>/dev/null',
+                    escapeshellarg($layerSvg),
+                    escapeshellarg($maskPbm)
+                );
+                @exec($cmdPotrace);
+
+                if (file_exists($layerSvg)) {
+                    $rawSvg = (string)@file_get_contents($layerSvg);
+                    if (preg_match('/viewBox="([^"]+)"/i', $rawSvg, $vbMatch)) {
+                        $viewBox = $vbMatch[1];
+                    }
+                    if (preg_match('/(<g[^>]*>.*?<\/g>)/is', $rawSvg, $gMatch)) {
+                        $gContent = preg_replace('/fill="[^"]*"/i', 'fill="' . $c['hex'] . '"', $gMatch[1]);
+                        $svgGroups[] = $gContent;
+                    }
+                }
+            }
+            imagedestroy($im);
+
+            foreach (glob($tmpDir . '/*') ?: [] as $f) @unlink($f);
+            @rmdir($tmpDir);
+
+            // Paso 5: Ensamblar SVG final limpio con curvas Bézier
+            if (!empty($svgGroups)) {
+                $finalSvg = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+                $finalSvg .= "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"$viewBox\" width=\"1080\" height=\"1080\">\n";
+                $finalSvg .= implode("\n", $svgGroups) . "\n</svg>";
+                return @file_put_contents($svgPath, $finalSvg) !== false;
+            }
         }
     }
-    imagedestroy($small);
 
-    $svg = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
-    $svg .= "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $size $size\" width=\"$size\" height=\"$size\" shape-rendering=\"crispEdges\">\n";
-    $svg .= implode("\n", $rects) . "\n</svg>";
-    return @file_put_contents($svgPath, $svg) !== false;
+    foreach (glob($tmpDir . '/*') ?: [] as $f) @unlink($f);
+    @rmdir($tmpDir);
+    return false;
 }
 
 function extraerTresPaletas($pngPath) {
@@ -360,7 +483,7 @@ if ($method === 'POST' && $action === 'guardar_paso') {
     }
 }
 
-// 4. Subir logo -> Limpiar fondo por código -> Vectorizar -> Extraer paleta -> Devolver Base64
+// 4. Subir logo -> Limpiar fondo por código -> Vectorizar SVG real -> Extraer paleta -> Devolver Base64
 if ($method === 'POST' && $action === 'procesar_logo') {
     try {
         $id = (int)($_POST['id'] ?? 0);
@@ -390,12 +513,12 @@ if ($method === 'POST' && $action === 'procesar_logo') {
         }
 
         vectorizarYMejorarColoresPNG($UPLOAD_DIR . $procName);
-        generarLogoVectorizadoSVG($UPLOAD_DIR . $procName, $UPLOAD_DIR . $svgName, 90);
+        generarLogoVectorizadoSVG($UPLOAD_DIR . $procName, $UPLOAD_DIR . $svgName, 4);
         $paletas = extraerTresPaletas($UPLOAD_DIR . $procName);
 
         $logoOrigUrl = $BASE_URL . $origName;
         $logoProcUrl = $BASE_URL . $procName;
-        $logoSvgUrl  = $BASE_URL . $svgName;
+        $logoSvgUrl  = file_exists($UPLOAD_DIR . $svgName) ? ($BASE_URL . $svgName) : null;
         $paletasJson = json_encode($paletas, JSON_UNESCAPED_UNICODE);
 
         $pdo->prepare("
