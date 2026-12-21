@@ -4,6 +4,8 @@ declare(strict_types=1);
 ini_set('display_errors', '0');
 ini_set('display_startup_errors', '0');
 error_reporting(0);
+@ini_set('memory_limit', '512M');
+@set_time_limit(120);
 ob_start();
 
 header('Access-Control-Allow-Origin: *');
@@ -226,8 +228,8 @@ if ($method === 'POST' && $action === 'procesar_logo') {
     }
 }
 
-// 5. Embellecer logo con Gemini Image (SIN fallback silencioso) + Análisis de paleta/fuente + Variantes PNG + SVG
-if ($method === 'POST' && $action === 'embellecer_logo') {
+// 5A. Solo rediseñar / vectorizar visualmente la imagen con Gemini Image (Paso 1 de la barra de carga)
+if ($method === 'POST' && $action === 'redisenar_logo_ia') {
     try {
         $input = json_decode((string)file_get_contents('php://input'), true) ?? [];
         $id = (int)($input['id'] ?? 0);
@@ -253,10 +255,6 @@ if ($method === 'POST' && $action === 'embellecer_logo') {
             responderJSON(['error' => 'No se encontró el archivo PNG base en el servidor.'], 404);
         }
 
-        $beautifier = new LogoBeautifierService();
-        $vectorizer = new LogoVectorizerService();
-
-        // Lee prompt personalizado desde la tabla configuracion (si existe)
         $customPrompt = '';
         try {
             $customPrompt = (string)($pdo->query("SELECT valor FROM configuracion WHERE clave='gemini_logo_prompt'")->fetchColumn() ?: '');
@@ -264,17 +262,13 @@ if ($method === 'POST' && $action === 'embellecer_logo') {
             $customPrompt = '';
         }
 
-        $slug            = 'proj_' . $id . '_ia_' . uniqid();
-        $redisenadoRaw   = $UPLOAD_DIR . $slug . '_redisenado_raw.png';
-        $redisenadoSinBg = $UPLOAD_DIR . $slug . '_redisenado_sin_fondo.png';
-        $mejoradoNom     = $slug . '_mejorado.png';
-        $webNom          = $slug . '_web.png';
-        $negroNom        = $slug . '_negro.png';
-        $blancoNom       = $slug . '_blanco.png';
-        $svgNom          = $slug . '_vector.svg';
+        $slug          = 'proj_' . $id . '_ia_' . uniqid();
+        $redisenadoNom = $slug . '_redisenado_raw.png';
+        $redisenadoRaw = $UPLOAD_DIR . $redisenadoNom;
 
-        // 5a. Rediseñar / vectorizar visualmente la imagen con Gemini Image (SIN fallback silencioso)
+        $beautifier = new LogoBeautifierService();
         $redesign = $beautifier->redesignLogoImage($srcPng, $redisenadoRaw, trim($apiKey), $customPrompt);
+
         if (!$redesign['ok'] || !is_file($redisenadoRaw)) {
             responderJSON([
                 'ok'    => false,
@@ -282,7 +276,47 @@ if ($method === 'POST' && $action === 'embellecer_logo') {
             ], 502);
         }
 
-        // Limpiar el fondo blanco de la imagen recién redibujada por Gemini y generar SVG
+        responderJSON([
+            'ok'              => true,
+            'slug'            => $slug,
+            'redisenado_file' => $redisenadoNom,
+            'redisenado_url'  => $BASE_URL . $redisenadoNom,
+        ]);
+    } catch (Throwable $e) {
+        responderJSON(['error' => 'Error al rediseñar con IA: ' . $e->getMessage()], 500);
+    }
+}
+
+// 5B. Una vez generada la imagen IA: limpiar fondo, extraer paleta/fuente y generar 4 variantes + SVG
+if ($method === 'POST' && $action === 'generar_variantes_ia') {
+    try {
+        $input = json_decode((string)file_get_contents('php://input'), true) ?? [];
+        $id = (int)($input['id'] ?? 0);
+        $redisenadoFile = basename((string)($input['redisenado_file'] ?? ''));
+        $slug = preg_replace('/[^a-zA-Z0-9_\-]/', '', (string)($input['slug'] ?? ('proj_' . $id . '_ia_' . uniqid())));
+
+        if ($id <= 0 || $redisenadoFile === '') {
+            responderJSON(['error' => 'Faltan parámetros de la imagen generada por IA.'], 400);
+        }
+
+        $redisenadoRaw = $UPLOAD_DIR . $redisenadoFile;
+        if (!is_file($redisenadoRaw)) {
+            responderJSON(['error' => 'No se encontró la imagen generada por IA en el servidor.'], 404);
+        }
+
+        $apiKey = (string)$pdo->query("SELECT valor FROM configuracion WHERE clave='gemini_api_key'")->fetchColumn();
+        if (trim($apiKey) === '') {
+            responderJSON(['error' => 'Configura primero tu API Key de Gemini.'], 400);
+        }
+
+        $redisenadoSinBg = $UPLOAD_DIR . $slug . '_redisenado_sin_fondo.png';
+        $mejoradoNom     = $slug . '_mejorado.png';
+        $webNom          = $slug . '_web.png';
+        $negroNom        = $slug . '_negro.png';
+        $blancoNom       = $slug . '_blanco.png';
+        $svgNom          = $slug . '_vector.svg';
+
+        $vectorizer = new LogoVectorizerService();
         $clean = $vectorizer->vectorize($redisenadoRaw, $UPLOAD_DIR . $svgNom, $redisenadoSinBg, [
             'remove_bg'        => true,
             'bg_tolerance'     => 28,
@@ -295,13 +329,12 @@ if ($method === 'POST' && $action === 'embellecer_logo') {
             ? $redisenadoSinBg
             : $redisenadoRaw;
 
-        // 5b. Extraer nombre de marca, paleta de colores y Google Font con Gemini
+        $beautifier = new LogoBeautifierService();
         $ai = $beautifier->analyzeWithGemini($sourceForVariants, trim($apiKey));
         if (!$ai['ok']) {
             responderJSON(['error' => $ai['error']], 502);
         }
 
-        // 5c. Generar las 4 variantes finales (mejorado con realce sutil, web horizontal, negro y blanco)
         $beautifier->generateVariants(
             $sourceForVariants,
             $UPLOAD_DIR . $mejoradoNom,
@@ -312,7 +345,6 @@ if ($method === 'POST' && $action === 'embellecer_logo') {
             $ai['secundario']
         );
 
-        // Si no se creó el SVG desde el rediseño de Gemini, vectorizar el PNG mejorado
         if (!is_file($UPLOAD_DIR . $svgNom)) {
             $vectorizer->vectorize($UPLOAD_DIR . $mejoradoNom, $UPLOAD_DIR . $svgNom, null, [
                 'remove_bg'        => false,
@@ -322,29 +354,27 @@ if ($method === 'POST' && $action === 'embellecer_logo') {
             ]);
         }
 
-        $paletas = [
-            [
-                'nombre'     => 'Paleta IA Mejorada',
-                'primario'   => $ai['primario'],
-                'secundario' => $ai['secundario'],
-                'acento'     => $ai['acento'],
-                'fondo'      => $ai['fondo'],
-            ],
-        ];
+        $paletas = [[
+            'nombre'     => 'Paleta IA Mejorada',
+            'primario'   => $ai['primario'],
+            'secundario' => $ai['secundario'],
+            'acento'     => $ai['acento'],
+            'fondo'      => $ai['fondo'],
+        ]];
 
         $urls = [
             'logo_mejorado_url' => $BASE_URL . $mejoradoNom,
             'logo_web_url'      => $BASE_URL . $webNom,
             'logo_negro_url'    => $BASE_URL . $negroNom,
             'logo_blanco_url'   => $BASE_URL . $blancoNom,
-            'logo_svg_url'      => is_file($UPLOAD_DIR . $svgNom) ? ($BASE_URL . $svgNom) : $proj['logo_svg_url'],
+            'logo_svg_url'      => is_file($UPLOAD_DIR . $svgNom) ? ($BASE_URL . $svgNom) : null,
             'google_font'       => $ai['google_font'],
         ];
 
         $pdo->prepare("
             UPDATE proyectos
             SET logo_mejorado_url = ?, logo_web_url = ?, logo_negro_url = ?, logo_blanco_url = ?,
-                logo_svg_url = ?, google_font = ?, paletas_colores_json = ?
+                logo_svg_url = COALESCE(?, logo_svg_url), google_font = ?, paletas_colores_json = ?
             WHERE id = ?
         ")->execute([
             $urls['logo_mejorado_url'],
@@ -358,15 +388,12 @@ if ($method === 'POST' && $action === 'embellecer_logo') {
         ]);
 
         responderJSON([
-            'ok'                => true,
-            'redisenado_con_ia' => true,
-            'brand'             => $ai['brand'],
-            'paletas'           => $paletas,
-            'urls'              => $urls,
+            'ok'      => true,
+            'brand'   => $ai['brand'],
+            'paletas' => $paletas,
+            'urls'    => $urls,
         ]);
     } catch (Throwable $e) {
-        responderJSON(['error' => 'Error al embellecer logo: ' . $e->getMessage()], 500);
+        responderJSON(['error' => 'Error al generar variantes: ' . $e->getMessage()], 500);
     }
 }
-
-responderJSON(['error' => 'Acción no encontrada'], 404);
