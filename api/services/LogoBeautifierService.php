@@ -3,13 +3,105 @@ declare(strict_types=1);
 
 class LogoBeautifierService
 {
+    public const DEFAULT_REDESIGN_PROMPT =
+        "Basándote estrictamente en la imagen adjunta, rediseña y vectoriza el logotipo conservando su forma, composición, proporciones, símbolos y esencia originales sin reinterpretarlos ni añadir elementos decorativos extra. Mantén intacta su identidad visual y solo eleva su calidad técnica a un estándar de diseño gráfico profesional y alta resolución.\n" .
+        "Reglas de fidelidad y limpieza:\n" .
+        "- Preserva el isotipo, la silueta, los espacios negativos y la jerarquía general del original.\n" .
+        "- Elimina ruido de compresión, artefactos JPG, halos, bordes dentados, sombras sucias o texturas accidentales.\n" .
+        "- Respeta el texto solo si forma parte esencial de la marca; si el usuario pide retirarlo o conservarlo en una posición específica (por ejemplo, texto curvo o datos legales/RIF), aplícalo con precisión.\n" .
+        "Criterios técnicos de vectorización y acabado:\n" .
+        "- Trazado y geometría: curvas Bézier limpias, simetría cuidada, esquinas coherentes y bordes nítidos escalables a gran formato.\n" .
+        "- Grosor y proporción de trazo: unifica el peso de línea y el espaciado entre trazos o recortes para que no se empasten al reducir el tamaño ni pierdan solidez al ampliarse.\n" .
+        "- Color: intensifica y equilibra la paleta original con colores vivos, planos y consistentes (o gradientes sutiles solo si ya existían), asegurando buen contraste.\n" .
+        "- Tamaño y encuadre: centrado sobre fondo limpio blanco sólido, con margen de respiro uniforme alrededor.\n" .
+        "- Estilo final: acabado vectorial nítido, sofisticado y atemporal, listo para web, impresión y aplicaciones corporativas.";
+
     /**
-     * Prompt ultra-compacto (~80 tokens) para Gemini:
-     * Solo pide mejora armónica de tonalidades + referencia exacta en Google Fonts.
+     * Paso 1: Redibuja y limpia el logo usando un modelo de imagen de Gemini.
+     * Devuelve la ruta del PNG redibujado (o hace fallback al PNG original si falla).
+     */
+    public function redesignLogoImage(
+        string $sourcePng,
+        string $outputPng,
+        string $apiKey,
+        ?string $customPrompt = null
+    ): array {
+        $imgBytes = @file_get_contents($sourcePng);
+        if ($imgBytes === false) {
+            return ['ok' => false, 'error' => 'No se pudo leer el PNG base para rediseñar.'];
+        }
+
+        $prompt = trim((string)$customPrompt) !== ''
+            ? trim((string)$customPrompt)
+            : self::DEFAULT_REDESIGN_PROMPT;
+
+        $payload = [
+            'contents' => [[
+                'parts' => [
+                    ['text' => $prompt],
+                    ['inline_data' => [
+                        'mime_type' => 'image/png',
+                        'data' => base64_encode($imgBytes),
+                    ]],
+                ],
+            ]],
+            'generationConfig' => [
+                'responseModalities' => ['IMAGE'],
+                'temperature' => 0.2,
+            ],
+        ];
+
+        $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=" . $apiKey;
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+            CURLOPT_POSTFIELDS => json_encode($payload),
+            CURLOPT_TIMEOUT => 60,
+        ]);
+        $raw = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $err = curl_error($ch);
+        curl_close($ch);
+
+        if ($raw === false || $code >= 400) {
+            return ['ok' => false, 'error' => "Error Gemini Image ({$code}): " . ($err ?: $raw)];
+        }
+
+        $json = json_decode((string)$raw, true);
+        $parts = $json['candidates'][0]['content']['parts'] ?? [];
+        $base64Out = null;
+
+        foreach ($parts as $part) {
+            if (!empty($part['inlineData']['data'])) {
+                $base64Out = (string)$part['inlineData']['data'];
+                break;
+            }
+            if (!empty($part['inline_data']['data'])) {
+                $base64Out = (string)$part['inline_data']['data'];
+                break;
+            }
+        }
+
+        if ($base64Out === null) {
+            return ['ok' => false, 'error' => 'Gemini Image no devolvió ninguna imagen en la respuesta.'];
+        }
+
+        $decoded = base64_decode($base64Out, true);
+        if ($decoded === false) {
+            return ['ok' => false, 'error' => 'No se pudo decodificar la imagen generada por Gemini.'];
+        }
+
+        file_put_contents($outputPng, $decoded);
+        return ['ok' => true, 'path' => $outputPng];
+    }
+
+    /**
+     * Paso 2: Extrae nombre de marca, paleta de colores armónica y Google Font.
      */
     public function analyzeWithGemini(string $pngPath, string $apiKey): array
     {
-        // Miniatura 512px para gastar el mínimo de tokens de imagen
         $src = @imagecreatefrompng($pngPath);
         if (!$src) {
             return ['ok' => false, 'error' => 'No se pudo leer el PNG para enviar a Gemini'];
@@ -87,11 +179,7 @@ class LogoBeautifierService
     }
 
     /**
-     * Genera las 4 versiones finales sin fondo en PNG alta resolución:
-     * 1) Mejorado a color (1080x1080)
-     * 2) Versión Web horizontal (isotipo izq + nombre der)
-     * 3) Versión Negro puro (monocromático)
-     * 4) Versión Blanco puro (monocromático)
+     * Paso 3: Genera las 4 versiones finales sin fondo en PNG alta resolución.
      */
     public function generateVariants(
         string $sourcePng,
@@ -107,12 +195,10 @@ class LogoBeautifierService
         $w = imagesx($src);
         $h = imagesy($src);
 
-        // 1. Logo mejorado (realce sutil de contraste/vibrancia conservando esencia)
         $colorImg = imagecreatetruecolor($w, $h);
         imagealphablending($colorImg, false);
         imagesavealpha($colorImg, true);
-        $trans = imagecolorallocatealpha($colorImg, 0, 0, 0, 127);
-        imagefill($colorImg, 0, 0, $trans);
+        imagefill($colorImg, 0, 0, imagecolorallocatealpha($colorImg, 0, 0, 0, 127));
 
         $blackImg = imagecreatetruecolor($w, $h);
         imagealphablending($blackImg, false);
@@ -134,7 +220,6 @@ class LogoBeautifierService
                 $g = ($rgba >> 8) & 0xFF;
                 $b = $rgba & 0xFF;
 
-                // Mejora sutil de vibrancia (sin perder la esencia original)
                 $avg = ($r + $g + $b) / 3;
                 $nr = (int)max(0, min(255, $avg + ($r - $avg) * 1.18));
                 $ng = (int)max(0, min(255, $avg + ($g - $avg) * 1.18));
@@ -153,7 +238,6 @@ class LogoBeautifierService
         imagedestroy($blackImg);
         imagedestroy($whiteImg);
 
-        // 2. Versión Web horizontal (1200x400): dibujo izquierda + nombre derecha sin fondo
         $webW = 1200;
         $webH = 400;
         $web = imagecreatetruecolor($webW, $webH);
