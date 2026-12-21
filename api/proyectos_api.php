@@ -30,6 +30,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once __DIR__ . '/services/LogoVectorizerService.php';
+require_once __DIR__ . '/services/LogoBeautifierService.php';
 
 $host = getenv('DB_HOST') ?: 'nuevoproyecto_base_de_datos';
 $db   = getenv('DB_NAME') ?: 'naranja_dashboard';
@@ -222,6 +223,111 @@ if ($method === 'POST' && $action === 'procesar_logo') {
         ]);
     } catch (Throwable $e) {
         responderJSON(['error' => 'Error al procesar logo: ' . $e->getMessage()], 500);
+    }
+}
+
+// 5. Paso 3b: Embellecer logo con Gemini (1 sola llamada compacta) + variantes PNG + SVG
+if ($method === 'POST' && $action === 'embellecer_logo') {
+    try {
+        $input = json_decode((string)file_get_contents('php://input'), true) ?? [];
+        $id = (int)($input['id'] ?? 0);
+        if ($id <= 0) {
+            responderJSON(['error' => 'ID inválido'], 400);
+        }
+
+        $apiKey = (string)$pdo->query("SELECT valor FROM configuracion WHERE clave='gemini_api_key'")->fetchColumn();
+        if (trim($apiKey) === '') {
+            responderJSON(['error' => 'Configura primero tu API Key de Gemini en la sección Configuración.'], 400);
+        }
+
+        $stP = $pdo->prepare('SELECT * FROM proyectos WHERE id = ? LIMIT 1');
+        $stP->execute([$id]);
+        $proj = $stP->fetch();
+        if (!$proj || empty($proj['logo_procesado_url'])) {
+            responderJSON(['error' => 'Primero sube y procesa el logo base en este paso.'], 400);
+        }
+
+        $baseFile = basename((string)$proj['logo_procesado_url']);
+        $srcPng = $UPLOAD_DIR . $baseFile;
+        if (!is_file($srcPng)) {
+            responderJSON(['error' => 'No se encontró el archivo PNG base en el servidor.'], 404);
+        }
+
+        $beautifier = new LogoBeautifierService();
+        $ai = $beautifier->analyzeWithGemini($srcPng, trim($apiKey));
+        if (!$ai['ok']) {
+            responderJSON(['error' => $ai['error']], 502);
+        }
+
+        $slug        = 'proj_' . $id . '_ia_' . uniqid();
+        $mejoradoNom = $slug . '_mejorado.png';
+        $webNom      = $slug . '_web.png';
+        $negroNom    = $slug . '_negro.png';
+        $blancoNom   = $slug . '_blanco.png';
+        $svgNom      = $slug . '_vector.svg';
+
+        $beautifier->generateVariants(
+            $srcPng,
+            $UPLOAD_DIR . $mejoradoNom,
+            $UPLOAD_DIR . $webNom,
+            $UPLOAD_DIR . $negroNom,
+            $UPLOAD_DIR . $blancoNom,
+            $ai['brand'],
+            $ai['secundario']
+        );
+
+        // Vectorizar el logo mejorado con VTracer
+        $vectorizer = new LogoVectorizerService();
+        $vectorizer->vectorize($UPLOAD_DIR . $mejoradoNom, $UPLOAD_DIR . $svgNom, null, [
+            'remove_bg'        => false,
+            'filter_speckle'   => 4,
+            'color_precision'  => 6,
+            'corner_threshold' => 60,
+        ]);
+
+        $paletas = [
+            [
+                'nombre'     => 'Paleta IA Mejorada',
+                'primario'   => $ai['primario'],
+                'secundario' => $ai['secundario'],
+                'acento'     => $ai['acento'],
+                'fondo'      => $ai['fondo'],
+            ],
+        ];
+
+        $urls = [
+            'logo_mejorado_url' => $BASE_URL . $mejoradoNom,
+            'logo_web_url'      => $BASE_URL . $webNom,
+            'logo_negro_url'    => $BASE_URL . $negroNom,
+            'logo_blanco_url'   => $BASE_URL . $blancoNom,
+            'logo_svg_url'      => is_file($UPLOAD_DIR . $svgNom) ? ($BASE_URL . $svgNom) : $proj['logo_svg_url'],
+            'google_font'       => $ai['google_font'],
+        ];
+
+        $pdo->prepare("
+            UPDATE proyectos
+            SET logo_mejorado_url = ?, logo_web_url = ?, logo_negro_url = ?, logo_blanco_url = ?,
+                logo_svg_url = ?, google_font = ?, paletas_colores_json = ?
+            WHERE id = ?
+        ")->execute([
+            $urls['logo_mejorado_url'],
+            $urls['logo_web_url'],
+            $urls['logo_negro_url'],
+            $urls['logo_blanco_url'],
+            $urls['logo_svg_url'],
+            $urls['google_font'],
+            json_encode($paletas, JSON_UNESCAPED_UNICODE),
+            $id,
+        ]);
+
+        responderJSON([
+            'ok'      => true,
+            'brand'   => $ai['brand'],
+            'paletas' => $paletas,
+            'urls'    => $urls,
+        ]);
+    } catch (Throwable $e) {
+        responderJSON(['error' => 'Error al embellecer logo: ' . $e->getMessage()], 500);
     }
 }
 
