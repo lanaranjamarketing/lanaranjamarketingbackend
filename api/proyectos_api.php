@@ -406,4 +406,143 @@ if ($method === 'POST' && $action === 'generar_variantes_ia') {
     }
 }
 
+// 5C. Compatibilidad para el botón actual de Flutter (?action=embellecer_logo)
+if ($method === 'POST' && $action === 'embellecer_logo') {
+    try {
+        $input = json_decode((string)file_get_contents('php://input'), true) ?? [];
+        $id = (int)($input['id'] ?? 0);
+        if ($id <= 0) {
+            responderJSON(['error' => 'ID inválido'], 400);
+        }
+
+        $apiKey = (string)$pdo->query("SELECT valor FROM configuracion WHERE clave='gemini_api_key'")->fetchColumn();
+        if (trim($apiKey) === '') {
+            responderJSON(['error' => 'Configura primero tu API Key de Gemini en la sección Configuración.'], 400);
+        }
+
+        $stP = $pdo->prepare('SELECT * FROM proyectos WHERE id = ? LIMIT 1');
+        $stP->execute([$id]);
+        $proj = $stP->fetch();
+        if (!$proj || empty($proj['logo_procesado_url'])) {
+            responderJSON(['error' => 'Primero sube y procesa el logo base en este paso.'], 400);
+        }
+
+        $srcPng = $UPLOAD_DIR . basename((string)$proj['logo_procesado_url']);
+        if (!is_file($srcPng)) {
+            responderJSON(['error' => "No se encontró el archivo PNG base en {$srcPng}. Vuelve a subir el logo base."], 404);
+        }
+
+        $customPrompt = '';
+        try {
+            $customPrompt = (string)($pdo->query("SELECT valor FROM configuracion WHERE clave='gemini_logo_prompt'")->fetchColumn() ?: '');
+        } catch (Throwable $e) {
+            $customPrompt = '';
+        }
+
+        $slug            = 'proj_' . $id . '_ia_' . uniqid();
+        $redisenadoRaw   = $UPLOAD_DIR . $slug . '_redisenado_raw.png';
+        $redisenadoSinBg = $UPLOAD_DIR . $slug . '_redisenado_sin_fondo.png';
+        $mejoradoNom     = $slug . '_mejorado.png';
+        $webNom          = $slug . '_web.png';
+        $negroNom        = $slug . '_negro.png';
+        $blancoNom       = $slug . '_blanco.png';
+        $svgNom          = $slug . '_vector.svg';
+
+        $beautifier = new LogoBeautifierService();
+        $redesign = $beautifier->redesignLogoImage($srcPng, $redisenadoRaw, trim($apiKey), $customPrompt);
+        if (!$redesign['ok'] || !is_file($redisenadoRaw) || filesize($redisenadoRaw) === 0) {
+            responderJSON([
+                'ok'    => false,
+                'error' => 'Gemini Image no pudo rediseñar el logo: ' . ($redesign['error'] ?? 'respuesta vacía'),
+            ], 502);
+        }
+
+        $vectorizer = new LogoVectorizerService();
+        $clean = $vectorizer->vectorize($redisenadoRaw, $UPLOAD_DIR . $svgNom, $redisenadoSinBg, [
+            'remove_bg'        => true,
+            'bg_tolerance'     => 28,
+            'filter_speckle'   => 4,
+            'color_precision'  => 6,
+            'corner_threshold' => 60,
+        ]);
+
+        $sourceForVariants = ($clean['success'] && is_file($redisenadoSinBg))
+            ? $redisenadoSinBg
+            : $redisenadoRaw;
+
+        $ai = $beautifier->analyzeWithGemini($sourceForVariants, trim($apiKey));
+        if (!$ai['ok']) {
+            responderJSON(['error' => $ai['error']], 502);
+        }
+
+        $beautifier->generateVariants(
+            $sourceForVariants,
+            $UPLOAD_DIR . $mejoradoNom,
+            $UPLOAD_DIR . $webNom,
+            $UPLOAD_DIR . $negroNom,
+            $UPLOAD_DIR . $blancoNom,
+            $ai['brand'],
+            $ai['secundario']
+        );
+
+        if (!is_file($UPLOAD_DIR . $mejoradoNom) || filesize($UPLOAD_DIR . $mejoradoNom) === 0) {
+            responderJSON([
+                'ok'    => false,
+                'error' => 'No se pudo escribir el PNG mejorado en ' . $UPLOAD_DIR . ' (revisa permisos de escritura y volumen en Easypanel).',
+            ], 500);
+        }
+
+        if (!is_file($UPLOAD_DIR . $svgNom)) {
+            $vectorizer->vectorize($UPLOAD_DIR . $mejoradoNom, $UPLOAD_DIR . $svgNom, null, [
+                'remove_bg'        => false,
+                'filter_speckle'   => 4,
+                'color_precision'  => 6,
+                'corner_threshold' => 60,
+            ]);
+        }
+
+        $paletas = [[
+            'nombre'     => 'Paleta IA Mejorada',
+            'primario'   => $ai['primario'],
+            'secundario' => $ai['secundario'],
+            'acento'     => $ai['acento'],
+            'fondo'      => $ai['fondo'],
+        ]];
+
+        $urls = [
+            'logo_mejorado_url' => $BASE_URL . $mejoradoNom,
+            'logo_web_url'      => $BASE_URL . $webNom,
+            'logo_negro_url'    => $BASE_URL . $negroNom,
+            'logo_blanco_url'   => $BASE_URL . $blancoNom,
+            'logo_svg_url'      => is_file($UPLOAD_DIR . $svgNom) ? ($BASE_URL . $svgNom) : null,
+            'google_font'       => $ai['google_font'],
+        ];
+
+        $pdo->prepare("
+            UPDATE proyectos
+            SET logo_mejorado_url = ?, logo_web_url = ?, logo_negro_url = ?, logo_blanco_url = ?,
+                logo_svg_url = COALESCE(?, logo_svg_url), google_font = ?, paletas_colores_json = ?
+            WHERE id = ?
+        ")->execute([
+            $urls['logo_mejorado_url'],
+            $urls['logo_web_url'],
+            $urls['logo_negro_url'],
+            $urls['logo_blanco_url'],
+            $urls['logo_svg_url'],
+            $urls['google_font'],
+            json_encode($paletas, JSON_UNESCAPED_UNICODE),
+            $id,
+        ]);
+
+        responderJSON([
+            'ok'      => true,
+            'brand'   => $ai['brand'],
+            'paletas' => $paletas,
+            'urls'    => $urls,
+        ]);
+    } catch (Throwable $e) {
+        responderJSON(['error' => 'Error al embellecer logo: ' . $e->getMessage()], 500);
+    }
+}
+
 responderJSON(['error' => 'Acción no encontrada: ' . $action], 404);
