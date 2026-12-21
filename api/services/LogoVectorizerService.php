@@ -69,7 +69,7 @@ class LogoVectorizerService
                 return $this->errorResponse('No se pudo pre-procesar la imagen. Verifica que sea PNG, JPG o WebP válido.');
             }
 
-            // 2. Parámetros optimizados de VTracer para logotipos a color
+            // 2. Parámetros optimizados de VTracer para logotipos a color (con guiones medios)
             $filterSpeckle   = isset($options['filter_speckle']) ? max(0, (int)$options['filter_speckle']) : 4;
             $colorPrecision  = isset($options['color_precision']) ? max(1, min(8, (int)$options['color_precision'])) : 6;
             $cornerThreshold = isset($options['corner_threshold']) ? max(0, min(180, (int)$options['corner_threshold'])) : 60;
@@ -98,7 +98,7 @@ class LogoVectorizerService
 
             $svgContent = (string)@file_get_contents($outputSvgPath);
 
-            // 3. Extracción de paleta de colores dominantes (4 a 6 hexadecimales)
+            // 3. Extracción de paleta de colores dominantes (priorizando colores saturados, sin grises)
             $paletteHex = $this->extractPaletteFromSvg($svgContent, 6);
             if (count($paletteHex) < 4) {
                 $paletteFromImg = $this->extractPaletteFromPng($tempPreprocessedPng, 6);
@@ -259,7 +259,8 @@ class LogoVectorizerService
     }
 
     /**
-     * Extrae los colores hexadecimales dominantes directamente de los atributos fill="" del SVG.
+     * Extrae los colores hexadecimales dominantes priorizando tonos con saturación real
+     * y descartando grises de antialiasing, blancos y sombras neutras.
      *
      * @return list<string>
      */
@@ -269,24 +270,46 @@ class LogoVectorizerService
             return [];
         }
 
-        $counts = [];
+        $chromatic = [];
+        $neutrals  = [];
+
         if (preg_match_all('/fill=["\']#([0-9a-fA-F]{6})["\']/', $svgContent, $matches)) {
             foreach ($matches[1] as $rawHex) {
                 $hex = '#' . strtoupper($rawHex);
-                // Ignorar blanco puro de relleno de fondo si hay otros colores
-                if ($hex === '#FFFFFF') {
+                $rgb = $this->hexToRgb($hex);
+                if ($rgb === null) {
                     continue;
                 }
-                $counts[$hex] = ($counts[$hex] ?? 0) + 1;
+
+                [$r, $g, $b] = $rgb;
+                $max = max($r, $g, $b);
+                $min = min($r, $g, $b);
+                $sat = $max - $min; // 0 = gris puro
+                $lum = (int)round(($r + $g + $b) / 3);
+
+                // Ignorar blancos casi puros
+                if ($lum > 240) {
+                    continue;
+                }
+
+                if ($sat >= 35) {
+                    $chromatic[$hex] = ($chromatic[$hex] ?? 0) + 1;
+                } else {
+                    $neutrals[$hex] = ($neutrals[$hex] ?? 0) + 1;
+                }
             }
         }
 
-        arsort($counts);
-        return $this->deduplicateCloseColors(array_keys($counts), $limit, 36.0);
+        arsort($chromatic);
+        arsort($neutrals);
+
+        // Primero colores vibrantes, luego neutros si hacen falta para completar la paleta
+        $ordered = array_merge(array_keys($chromatic), array_keys($neutrals));
+        return $this->deduplicateCloseColors($ordered, $limit, 42.0);
     }
 
     /**
-     * Extrae los colores dominantes desde el PNG procesado como respaldo.
+     * Respaldo desde el PNG procesado priorizando píxeles saturados (ignora grises de bordes).
      *
      * @return list<string>
      */
@@ -299,28 +322,50 @@ class LogoVectorizerService
 
         $w = imagesx($im);
         $h = imagesy($im);
-        $step = max(1, (int)floor(max($w, $h) / 120));
-        $counts = [];
+        $step = max(1, (int)floor(max($w, $h) / 140));
+        $chromatic = [];
+        $neutrals  = [];
 
         for ($y = 0; $y < $h; $y += $step) {
             for ($x = 0; $x < $w; $x += $step) {
                 $rgba = imagecolorat($im, $x, $y);
                 $a = ($rgba >> 24) & 0x7F;
-                if ($a > 90) {
+                if ($a > 80) {
                     continue;
                 }
 
-                $r = min(255, (int)(round((($rgba >> 16) & 0xFF) / 16) * 16));
-                $g = min(255, (int)(round((($rgba >> 8) & 0xFF) / 16) * 16));
-                $b = min(255, (int)(round(($rgba & 0xFF) / 16) * 16));
-                $hex = sprintf('#%02X%02X%02X', $r, $g, $b);
-                $counts[$hex] = ($counts[$hex] ?? 0) + 1;
+                $r = ($rgba >> 16) & 0xFF;
+                $g = ($rgba >> 8) & 0xFF;
+                $b = $rgba & 0xFF;
+
+                $max = max($r, $g, $b);
+                $min = min($r, $g, $b);
+                $sat = $max - $min;
+                $lum = (int)round(($r + $g + $b) / 3);
+
+                if ($lum > 240) {
+                    continue;
+                }
+
+                $rQ = min(255, (int)(round($r / 16) * 16));
+                $gQ = min(255, (int)(round($g / 16) * 16));
+                $bQ = min(255, (int)(round($b / 16) * 16));
+                $hex = sprintf('#%02X%02X%02X', $rQ, $gQ, $bQ);
+
+                if ($sat >= 35) {
+                    $chromatic[$hex] = ($chromatic[$hex] ?? 0) + 1;
+                } else {
+                    $neutrals[$hex] = ($neutrals[$hex] ?? 0) + 1;
+                }
             }
         }
         imagedestroy($im);
 
-        arsort($counts);
-        return $this->deduplicateCloseColors(array_keys($counts), $limit, 40.0);
+        arsort($chromatic);
+        arsort($neutrals);
+
+        $ordered = array_merge(array_keys($chromatic), array_keys($neutrals));
+        return $this->deduplicateCloseColors($ordered, $limit, 45.0);
     }
 
     /**
