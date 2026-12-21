@@ -405,3 +405,5 @@ if ($method === 'POST' && $action === 'generar_variantes_ia') {
         responderJSON(['error' => 'Error al generar variantes: ' . $e->getMessage()], 500);
     }
 }
+
+responderJSON(['error' => 'Acción no encontrada: ' . $action], 404);
