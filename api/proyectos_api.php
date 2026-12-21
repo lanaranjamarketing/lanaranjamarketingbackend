@@ -226,7 +226,7 @@ if ($method === 'POST' && $action === 'procesar_logo') {
     }
 }
 
-// 5. Paso 3b: Embellecer logo con Gemini (1 sola llamada compacta) + variantes PNG + SVG
+// 5. Paso 3b: Embellecer logo con Gemini + variantes PNG + SVG
 if ($method === 'POST' && $action === 'embellecer_logo') {
     try {
         $input = json_decode((string)file_get_contents('php://input'), true) ?? [];
@@ -276,7 +276,6 @@ if ($method === 'POST' && $action === 'embellecer_logo') {
             $ai['secundario']
         );
 
-        // Vectorizar el logo mejorado con VTracer
         $vectorizer = new LogoVectorizerService();
         $vectorizer->vectorize($UPLOAD_DIR . $mejoradoNom, $UPLOAD_DIR . $svgNom, null, [
             'remove_bg'        => false,
