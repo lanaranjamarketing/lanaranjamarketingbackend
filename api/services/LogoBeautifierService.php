@@ -18,7 +18,7 @@ class LogoBeautifierService
 
     /**
      * Paso 1: Redibuja y limpia el logo usando un modelo de imagen de Gemini.
-     * Devuelve la ruta del PNG redibujado (o hace fallback al PNG original si falla).
+     * Devuelve la ruta del PNG redibujado en alta resolución o el error exacto de la API.
      */
     public function redesignLogoImage(
         string $sourcePng,
@@ -51,13 +51,13 @@ class LogoBeautifierService
             ],
         ];
 
-        $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=" . $apiKey;
+        $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=" . urlencode($apiKey);
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_POST => true,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-            CURLOPT_POSTFIELDS => json_encode($payload),
+            CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_UNICODE),
             CURLOPT_TIMEOUT => 60,
         ]);
         $raw = curl_exec($ch);
@@ -66,7 +66,7 @@ class LogoBeautifierService
         curl_close($ch);
 
         if ($raw === false || $code >= 400) {
-            return ['ok' => false, 'error' => "Error Gemini Image ({$code}): " . ($err ?: $raw)];
+            return ['ok' => false, 'error' => "Error Gemini Image ({$code}): " . ($err ?: (string)$raw)];
         }
 
         $json = json_decode((string)$raw, true);
@@ -93,7 +93,10 @@ class LogoBeautifierService
             return ['ok' => false, 'error' => 'No se pudo decodificar la imagen generada por Gemini.'];
         }
 
-        file_put_contents($outputPng, $decoded);
+        if (@file_put_contents($outputPng, $decoded) === false) {
+            return ['ok' => false, 'error' => 'No se pudo guardar el PNG rediseñado en el servidor.'];
+        }
+
         return ['ok' => true, 'path' => $outputPng];
     }
 
@@ -141,13 +144,13 @@ class LogoBeautifierService
             ],
         ];
 
-        $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=" . $apiKey;
+        $url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=" . urlencode($apiKey);
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_POST => true,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-            CURLOPT_POSTFIELDS => json_encode($payload),
+            CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_UNICODE),
             CURLOPT_TIMEOUT => 25,
         ]);
         $raw = curl_exec($ch);
@@ -156,7 +159,7 @@ class LogoBeautifierService
         curl_close($ch);
 
         if ($raw === false || $code >= 400) {
-            return ['ok' => false, 'error' => "Error Gemini ({$code}): " . ($err ?: $raw)];
+            return ['ok' => false, 'error' => "Error Gemini ({$code}): " . ($err ?: (string)$raw)];
         }
 
         $json = json_decode((string)$raw, true);
@@ -179,7 +182,11 @@ class LogoBeautifierService
     }
 
     /**
-     * Paso 3: Genera las 4 versiones finales sin fondo en PNG alta resolución.
+     * Paso 3: Genera las 4 versiones finales sin fondo en PNG alta resolución:
+     * 1) Mejorado a color (realce sutil de vibrancia)
+     * 2) Versión Web horizontal (isotipo izq + nombre der)
+     * 3) Versión Negro puro (monocromático)
+     * 4) Versión Blanco puro (monocromático)
      */
     public function generateVariants(
         string $sourcePng,
@@ -191,7 +198,9 @@ class LogoBeautifierService
         string $primaryHex
     ): bool {
         $src = @imagecreatefrompng($sourcePng);
-        if (!$src) return false;
+        if (!$src) {
+            return false;
+        }
         $w = imagesx($src);
         $h = imagesy($src);
 
@@ -214,7 +223,9 @@ class LogoBeautifierService
             for ($x = 0; $x < $w; $x++) {
                 $rgba = imagecolorat($src, $x, $y);
                 $a = ($rgba >> 24) & 0x7F;
-                if ($a >= 115) continue;
+                if ($a >= 115) {
+                    continue;
+                }
 
                 $r = ($rgba >> 16) & 0xFF;
                 $g = ($rgba >> 8) & 0xFF;

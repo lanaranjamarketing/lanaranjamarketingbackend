@@ -3,334 +3,236 @@ declare(strict_types=1);
 
 class LogoVectorizerService
 {
-    private string $vtracerBin;
-    private int $minDimension;
-    private int $maxDimension;
-
-    public function __construct(
-        string $vtracerBin = '/usr/local/bin/vtracer',
-        int $minDimension = 512,
-        int $maxDimension = 1800
-    ) {
-        $this->vtracerBin = $vtracerBin;
-        $this->minDimension = $minDimension;
-        $this->maxDimension = $maxDimension;
-    }
-
     /**
-     * Vectoriza un logo (PNG, JPG o WebP) a SVG a color usando VTracer
-     * y extrae la paleta de colores dominantes en formato hexadecimal.
+     * Limpia opcionalmente el fondo, vectoriza la imagen a SVG con VTracer
+     * y extrae la paleta de colores dominante en formato hexadecimal.
      *
-     * @param string $inputPath          Ruta absoluta del archivo original subido
-     * @param string $outputSvgPath      Ruta absoluta donde se guardará el archivo .svg final
-     * @param string|null $outputPngPath Ruta opcional para guardar el PNG sin fondo pre-procesado
-     * @param array<string, mixed> $options Opciones configurables para VTracer
-     * @return array<string, mixed>
+     * @param string      $inputPath     Ruta del archivo de entrada (PNG, JPG, JPEG, WebP).
+     * @param string      $svgPath       Ruta donde se guardará el archivo .svg resultante.
+     * @param string|null $outputPngPath Ruta opcional para guardar el PNG sin fondo.
+     * @param array       $options       Opciones: remove_bg, bg_tolerance, filter_speckle, color_precision, corner_threshold.
+     *
+     * @return array{success: bool, error?: string, palette_hex: string[], svg_path: string, png_path: ?string, used_vtracer: bool}
      */
     public function vectorize(
         string $inputPath,
-        string $outputSvgPath,
+        string $svgPath,
         ?string $outputPngPath = null,
         array $options = []
     ): array {
-        $tempFiles = [];
-
-        try {
-            if (!is_file($inputPath) || !is_readable($inputPath)) {
-                return $this->errorResponse('El archivo de imagen de entrada no existe o no es legible.');
-            }
-
-            if (!extension_loaded('gd')) {
-                return $this->errorResponse('La extensión GD de PHP no está instalada o habilitada.');
-            }
-
-            if (!is_executable($this->vtracerBin)) {
-                return $this->errorResponse("No se encontró el binario ejecutable de VTracer en {$this->vtracerBin}.");
-            }
-
-            $outputDir = dirname($outputSvgPath);
-            if (!is_dir($outputDir) && !@mkdir($outputDir, 0775, true) && !is_dir($outputDir)) {
-                return $this->errorResponse("No se pudo crear el directorio de salida: {$outputDir}");
-            }
-
-            // 1. Pre-procesamiento con GD: conservar transparencia, limpiar fondo sólido y normalizar tamaño
-            $tempPreprocessedPng = $outputPngPath
-                ?? ($outputDir . '/tmp_vtracer_' . uniqid('', true) . '.png');
-
-            if ($outputPngPath === null) {
-                $tempFiles[] = $tempPreprocessedPng;
-            }
-
-            $tolerance = isset($options['bg_tolerance']) ? (int)$options['bg_tolerance'] : 38;
-            $removeBg = isset($options['remove_bg']) ? (bool)$options['remove_bg'] : true;
-
-            $prepOk = $this->preprocessImage($inputPath, $tempPreprocessedPng, $removeBg, $tolerance);
-            if (!$prepOk) {
-                return $this->errorResponse('No se pudo pre-procesar la imagen. Verifica que sea PNG, JPG o WebP válido.');
-            }
-
-            // 2. Parámetros optimizados de VTracer para logotipos a color (con guiones medios)
-            $filterSpeckle   = isset($options['filter_speckle']) ? max(0, (int)$options['filter_speckle']) : 4;
-            $colorPrecision  = isset($options['color_precision']) ? max(1, min(8, (int)$options['color_precision'])) : 6;
-            $cornerThreshold = isset($options['corner_threshold']) ? max(0, min(180, (int)$options['corner_threshold'])) : 60;
-
-            $cmd = sprintf(
-                '%s --input %s --output %s --mode spline --filter-speckle %d --color-precision %d --corner-threshold %d 2>&1',
-                escapeshellcmd($this->vtracerBin),
-                escapeshellarg($tempPreprocessedPng),
-                escapeshellarg($outputSvgPath),
-                $filterSpeckle,
-                $colorPrecision,
-                $cornerThreshold
-            );
-
-            $cmdOutput = [];
-            $exitCode = 0;
-            @exec($cmd, $cmdOutput, $exitCode);
-
-            if ($exitCode !== 0 || !is_file($outputSvgPath) || filesize($outputSvgPath) === 0) {
-                $detail = implode(' | ', $cmdOutput);
-                $this->cleanupFiles(array_merge($tempFiles, [$outputSvgPath]));
-                return $this->errorResponse(
-                    'VTracer falló al vectorizar la imagen.' . ($detail !== '' ? " Detalle: {$detail}" : '')
-                );
-            }
-
-            $svgContent = (string)@file_get_contents($outputSvgPath);
-
-            // 3. Extracción de paleta de colores dominantes (priorizando colores saturados, sin grises)
-            $paletteHex = $this->extractPaletteFromSvg($svgContent, 6);
-            if (count($paletteHex) < 4) {
-                $paletteFromImg = $this->extractPaletteFromPng($tempPreprocessedPng, 6);
-                $paletteHex = array_values(array_unique(array_merge($paletteHex, $paletteFromImg)));
-                $paletteHex = array_slice($paletteHex, 0, 6);
-            }
-
-            // 4. Limpieza de archivos temporales (si el PNG no se pidió conservar)
-            $this->cleanupFiles($tempFiles);
-
+        if (!is_file($inputPath)) {
             return [
-                'success'            => true,
-                'svg_path'           => $outputSvgPath,
-                'svg_content'        => $svgContent,
-                'processed_png_path' => ($outputPngPath !== null && is_file($outputPngPath)) ? $outputPngPath : null,
-                'palette_hex'        => $paletteHex,
-                'error'              => null,
+                'success'      => false,
+                'error'        => 'No se encontró la imagen de entrada para vectorizar.',
+                'palette_hex'  => [],
+                'svg_path'     => $svgPath,
+                'png_path'     => $outputPngPath,
+                'used_vtracer' => false,
             ];
-        } catch (Throwable $e) {
-            $this->cleanupFiles($tempFiles);
-            return $this->errorResponse('Excepción durante la vectorización: ' . $e->getMessage());
-        }
-    }
-
-    /**
-     * Carga PNG/JPG/WebP, conserva transparencia, elimina fondo sólido opcional
-     * y redimensiona suavemente si la imagen es demasiado pequeña o muy grande.
-     */
-    private function preprocessImage(
-        string $sourcePath,
-        string $destPngPath,
-        bool $removeBackground = true,
-        int $tolerance = 38
-    ): bool {
-        $info = @getimagesize($sourcePath);
-        if ($info === false) {
-            return false;
         }
 
-        $mime = (string)($info['mime'] ?? '');
-        $src = match ($mime) {
-            'image/png'  => @imagecreatefrompng($sourcePath),
-            'image/jpeg' => @imagecreatefromjpeg($sourcePath),
-            'image/webp' => function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($sourcePath) : false,
-            default      => false,
-        };
+        $removeBg        = (bool)($options['remove_bg'] ?? true);
+        $bgTolerance     = (int)($options['bg_tolerance'] ?? 32);
+        $filterSpeckle   = (int)($options['filter_speckle'] ?? 4);
+        $colorPrecision  = (int)($options['color_precision'] ?? 6);
+        $cornerThreshold = (int)($options['corner_threshold'] ?? 60);
 
-        if ($src === false) {
-            return false;
+        $src = $this->loadImage($inputPath);
+        if (!$src) {
+            return [
+                'success'      => false,
+                'error'        => 'Formato de imagen no soportado o archivo dañado (GD no pudo leerlo).',
+                'palette_hex'  => [],
+                'svg_path'     => $svgPath,
+                'png_path'     => $outputPngPath,
+                'used_vtracer' => false,
+            ];
         }
 
-        $origW = imagesx($src);
-        $origH = imagesy($src);
+        $w = imagesx($src);
+        $h = imagesy($src);
 
-        // Convertir a TrueColor con canal alfa preservado
-        $work = imagecreatetruecolor($origW, $origH);
+        // Convertir a truecolor con canal alfa habilitado
+        $work = imagecreatetruecolor($w, $h);
         imagealphablending($work, false);
         imagesavealpha($work, true);
-        $transparent = imagecolorallocatealpha($work, 0, 0, 0, 127);
-        imagefill($work, 0, 0, $transparent);
-        imagecopy($work, $src, 0, 0, 0, 0, $origW, $origH);
+        $trans = imagecolorallocatealpha($work, 0, 0, 0, 127);
+        imagefill($work, 0, 0, $trans);
+        imagecopy($work, $src, 0, 0, 0, 0, $w, $h);
         imagedestroy($src);
 
-        // Eliminar fondo sólido muestreado desde las 4 esquinas (si no es ya transparente)
-        if ($removeBackground && $origW > 2 && $origH > 2) {
-            $corners = [
-                imagecolorat($work, 0, 0),
-                imagecolorat($work, $origW - 1, 0),
-                imagecolorat($work, 0, $origH - 1),
-                imagecolorat($work, $origW - 1, $origH - 1),
+        // Paso 1: Remover fondo conectado a los bordes (flood-fill BFS)
+        if ($removeBg) {
+            $this->removeBackgroundFromCorners($work, $w, $h, $bgTolerance);
+        }
+
+        // Guardar PNG procesado (o usar archivo temporal para VTracer)
+        $tempPngToVectorize = $outputPngPath ?: (sys_get_temp_dir() . '/lv_' . uniqid('', true) . '.png');
+        $pngDir = dirname($tempPngToVectorize);
+        if (!is_dir($pngDir)) {
+            @mkdir($pngDir, 0775, true);
+        }
+
+        if (!imagepng($work, $tempPngToVectorize, 6)) {
+            imagedestroy($work);
+            return [
+                'success'      => false,
+                'error'        => 'No se pudo guardar el PNG procesado sin fondo.',
+                'palette_hex'  => [],
+                'svg_path'     => $svgPath,
+                'png_path'     => $outputPngPath,
+                'used_vtracer' => false,
             ];
-
-            $bgR = 0;
-            $bgG = 0;
-            $bgB = 0;
-            $opaqueCorners = 0;
-
-            foreach ($corners as $c) {
-                $a = ($c >> 24) & 0x7F;
-                if ($a < 100) {
-                    $bgR += ($c >> 16) & 0xFF;
-                    $bgG += ($c >> 8) & 0xFF;
-                    $bgB += $c & 0xFF;
-                    $opaqueCorners++;
-                }
-            }
-
-            if ($opaqueCorners >= 3) {
-                $bgR = (int)round($bgR / $opaqueCorners);
-                $bgG = (int)round($bgG / $opaqueCorners);
-                $bgB = (int)round($bgB / $opaqueCorners);
-
-                for ($y = 0; $y < $origH; $y++) {
-                    for ($x = 0; $x < $origW; $x++) {
-                        $rgba = imagecolorat($work, $x, $y);
-                        $a = ($rgba >> 24) & 0x7F;
-                        if ($a >= 120) {
-                            continue;
-                        }
-                        $r = ($rgba >> 16) & 0xFF;
-                        $g = ($rgba >> 8) & 0xFF;
-                        $b = $rgba & 0xFF;
-
-                        $dist = sqrt(
-                            (($r - $bgR) ** 2) +
-                            (($g - $bgG) ** 2) +
-                            (($b - $bgB) ** 2)
-                        );
-
-                        if ($dist <= $tolerance) {
-                            imagesetpixel($work, $x, $y, $transparent);
-                        }
-                    }
-                }
-            }
         }
 
-        // Normalizar tamaño: upscale si es muy pequeña, downscale si es enorme
-        $maxSide = max($origW, $origH);
-        $scale = 1.0;
-        if ($maxSide < $this->minDimension) {
-            $scale = $this->minDimension / $maxSide;
-        } elseif ($maxSide > $this->maxDimension) {
-            $scale = $this->maxDimension / $maxSide;
-        }
-
-        $targetW = max(1, (int)round($origW * $scale));
-        $targetH = max(1, (int)round($origH * $scale));
-        $padding = (int)round(max($targetW, $targetH) * 0.04);
-
-        $canvasW = $targetW + ($padding * 2);
-        $canvasH = $targetH + ($padding * 2);
-
-        $canvas = imagecreatetruecolor($canvasW, $canvasH);
-        imagealphablending($canvas, false);
-        imagesavealpha($canvas, true);
-        $canvasTrans = imagecolorallocatealpha($canvas, 0, 0, 0, 127);
-        imagefill($canvas, 0, 0, $canvasTrans);
-
-        imagecopyresampled(
-            $canvas,
-            $work,
-            $padding,
-            $padding,
-            0,
-            0,
-            $targetW,
-            $targetH,
-            $origW,
-            $origH
-        );
+        // Paso 2: Extraer paleta hexadecimal dominante
+        $paletteHex = $this->extractPalette($work, $w, $h, 5);
         imagedestroy($work);
 
-        $saved = @imagepng($canvas, $destPngPath, 6);
-        imagedestroy($canvas);
+        // Paso 3: Vectorizar a SVG con VTracer (si está instalado en el sistema)
+        $svgDir = dirname($svgPath);
+        if (!is_dir($svgDir)) {
+            @mkdir($svgDir, 0775, true);
+        }
 
-        return $saved;
+        $usedVTracer = $this->runVTracer(
+            $tempPngToVectorize,
+            $svgPath,
+            $filterSpeckle,
+            $colorPrecision,
+            $cornerThreshold
+        );
+
+        // Si VTracer no está instalado o falló, generar SVG contenedor con el PNG en base64
+        if (!$usedVTracer || !is_file($svgPath) || filesize($svgPath) === 0) {
+            $this->writeFallbackSvg($tempPngToVectorize, $svgPath, $w, $h);
+        }
+
+        // Eliminar temporal si no se pidió outputPngPath
+        if ($outputPngPath === null && is_file($tempPngToVectorize)) {
+            @unlink($tempPngToVectorize);
+        }
+
+        return [
+            'success'      => true,
+            'palette_hex'  => $paletteHex,
+            'svg_path'     => $svgPath,
+            'png_path'     => $outputPngPath,
+            'used_vtracer' => $usedVTracer,
+        ];
     }
 
     /**
-     * Extrae los colores hexadecimales dominantes priorizando tonos con saturación real
-     * y descartando grises de antialiasing, blancos y sombras neutras.
-     *
-     * @return list<string>
+     * Carga PNG, JPG, JPEG o WebP usando GD.
      */
-    private function extractPaletteFromSvg(string $svgContent, int $limit = 6): array
+    private function loadImage(string $path)
     {
-        if ($svgContent === '') {
-            return [];
+        $info = @getimagesize($path);
+        if (!$info || empty($info['mime'])) {
+            return null;
         }
 
-        $chromatic = [];
-        $neutrals  = [];
+        return match ($info['mime']) {
+            'image/png'  => @imagecreatefrompng($path),
+            'image/jpeg' => @imagecreatefromjpeg($path),
+            'image/webp' => function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($path) : null,
+            default      => null,
+        };
+    }
 
-        if (preg_match_all('/fill=["\']#([0-9a-fA-F]{6})["\']/', $svgContent, $matches)) {
-            foreach ($matches[1] as $rawHex) {
-                $hex = '#' . strtoupper($rawHex);
-                $rgb = $this->hexToRgb($hex);
-                if ($rgb === null) {
-                    continue;
-                }
+    /**
+     * Elimina el fondo conectado a las 4 esquinas usando flood-fill (preserva blancos internos).
+     */
+    private function removeBackgroundFromCorners($img, int $w, int $h, int $tolerance): void
+    {
+        $cornerRgb = imagecolorat($img, 0, 0);
+        $bgA = ($cornerRgb >> 24) & 0x7F;
+        if ($bgA >= 115) {
+            // Ya tiene fondo transparente en la esquina
+            return;
+        }
 
-                [$r, $g, $b] = $rgb;
-                $max = max($r, $g, $b);
-                $min = min($r, $g, $b);
-                $sat = $max - $min; // 0 = gris puro
-                $lum = (int)round(($r + $g + $b) / 3);
+        $bgR = ($cornerRgb >> 16) & 0xFF;
+        $bgG = ($cornerRgb >> 8) & 0xFF;
+        $bgB = $cornerRgb & 0xFF;
 
-                // Ignorar blancos casi puros
-                if ($lum > 240) {
-                    continue;
-                }
+        $trans = imagecolorallocatealpha($img, 0, 0, 0, 127);
+        $tolSq = $tolerance * $tolerance * 3;
 
-                if ($sat >= 35) {
-                    $chromatic[$hex] = ($chromatic[$hex] ?? 0) + 1;
-                } else {
-                    $neutrals[$hex] = ($neutrals[$hex] ?? 0) + 1;
-                }
+        $visited = array_fill(0, $w * $h, false);
+        $queue = new SplQueue();
+
+        // Semillas en los 4 bordes
+        $seeds = [
+            [0, 0],
+            [$w - 1, 0],
+            [0, $h - 1],
+            [$w - 1, $h - 1],
+        ];
+        foreach ($seeds as [$sx, $sy]) {
+            $idx = $sy * $w + $sx;
+            if (!$visited[$idx]) {
+                $visited[$idx] = true;
+                $queue->enqueue([$sx, $sy]);
             }
         }
 
-        arsort($chromatic);
-        arsort($neutrals);
+        while (!$queue->isEmpty()) {
+            [$x, $y] = $queue->dequeue();
+            $rgba = imagecolorat($img, $x, $y);
+            $a = ($rgba >> 24) & 0x7F;
+            if ($a >= 120) {
+                continue;
+            }
 
-        // Primero colores vibrantes, luego neutros si hacen falta para completar la paleta
-        $ordered = array_merge(array_keys($chromatic), array_keys($neutrals));
-        return $this->deduplicateCloseColors($ordered, $limit, 42.0);
+            $r = ($rgba >> 16) & 0xFF;
+            $g = ($rgba >> 8) & 0xFF;
+            $b = $rgba & 0xFF;
+
+            $dr = $r - $bgR;
+            $dg = $g - $bgG;
+            $db = $b - $bgB;
+            $distSq = ($dr * $dr) + ($dg * $dg) + ($db * $db);
+
+            if ($distSq <= $tolSq) {
+                imagesetpixel($img, $x, $y, $trans);
+
+                if ($x > 0 && !$visited[$y * $w + ($x - 1)]) {
+                    $visited[$y * $w + ($x - 1)] = true;
+                    $queue->enqueue([$x - 1, $y]);
+                }
+                if ($x + 1 < $w && !$visited[$y * $w + ($x + 1)]) {
+                    $visited[$y * $w + ($x + 1)] = true;
+                    $queue->enqueue([$x + 1, $y]);
+                }
+                if ($y > 0 && !$visited[($y - 1) * $w + $x]) {
+                    $visited[($y - 1) * $w + $x] = true;
+                    $queue->enqueue([$x, $y - 1]);
+                }
+                if ($y + 1 < $h && !$visited[($y + 1) * $w + $x]) {
+                    $visited[($y + 1) * $w + $x] = true;
+                    $queue->enqueue([$x, $y + 1]);
+                }
+            }
+        }
     }
 
     /**
-     * Respaldo desde el PNG procesado priorizando píxeles saturados (ignora grises de bordes).
+     * Extrae los colores hexadecimales más frecuentes (ignorando transparencias).
      *
-     * @return list<string>
+     * @return string[]
      */
-    private function extractPaletteFromPng(string $pngPath, int $limit = 6): array
+    private function extractPalette($img, int $w, int $h, int $limit = 5): array
     {
-        $im = @imagecreatefrompng($pngPath);
-        if ($im === false) {
-            return [];
-        }
+        $buckets = [];
+        $stepX = max(1, (int)floor($w / 120));
+        $stepY = max(1, (int)floor($h / 120));
 
-        $w = imagesx($im);
-        $h = imagesy($im);
-        $step = max(1, (int)floor(max($w, $h) / 140));
-        $chromatic = [];
-        $neutrals  = [];
-
-        for ($y = 0; $y < $h; $y += $step) {
-            for ($x = 0; $x < $w; $x += $step) {
-                $rgba = imagecolorat($im, $x, $y);
+        for ($y = 0; $y < $h; $y += $stepY) {
+            for ($x = 0; $x < $w; $x += $stepX) {
+                $rgba = imagecolorat($img, $x, $y);
                 $a = ($rgba >> 24) & 0x7F;
-                if ($a > 80) {
+                if ($a >= 100) {
                     continue;
                 }
 
@@ -338,120 +240,108 @@ class LogoVectorizerService
                 $g = ($rgba >> 8) & 0xFF;
                 $b = $rgba & 0xFF;
 
-                $max = max($r, $g, $b);
-                $min = min($r, $g, $b);
-                $sat = $max - $min;
-                $lum = (int)round(($r + $g + $b) / 3);
+                // Agrupar colores similares (cuantización de 16)
+                $qr = (int)(round($r / 16) * 16);
+                $qg = (int)(round($g / 16) * 16);
+                $qb = (int)(round($b / 16) * 16);
 
-                if ($lum > 240) {
-                    continue;
-                }
+                $qr = min(255, $qr);
+                $qg = min(255, $qg);
+                $qb = min(255, $qb);
 
-                $rQ = min(255, (int)(round($r / 16) * 16));
-                $gQ = min(255, (int)(round($g / 16) * 16));
-                $bQ = min(255, (int)(round($b / 16) * 16));
-                $hex = sprintf('#%02X%02X%02X', $rQ, $gQ, $bQ);
-
-                if ($sat >= 35) {
-                    $chromatic[$hex] = ($chromatic[$hex] ?? 0) + 1;
-                } else {
-                    $neutrals[$hex] = ($neutrals[$hex] ?? 0) + 1;
-                }
+                $hex = sprintf('#%02X%02X%02X', $qr, $qg, $qb);
+                $buckets[$hex] = ($buckets[$hex] ?? 0) + 1;
             }
         }
-        imagedestroy($im);
 
-        arsort($chromatic);
-        arsort($neutrals);
+        arsort($buckets);
+        $palette = array_slice(array_keys($buckets), 0, $limit);
 
-        $ordered = array_merge(array_keys($chromatic), array_keys($neutrals));
-        return $this->deduplicateCloseColors($ordered, $limit, 45.0);
+        if (empty($palette)) {
+            return ['#F97316', '#1D1D1F', '#F59E0B', '#F5F5F7'];
+        }
+
+        return $palette;
     }
 
     /**
-     * Evita colores casi idénticos en la paleta final.
-     *
-     * @param list<string> $hexList
-     * @return list<string>
+     * Ejecuta el binario CLI de VTracer si está disponible en el servidor.
      */
-    private function deduplicateCloseColors(array $hexList, int $limit, float $minDistance): array
-    {
-        $result = [];
-
-        foreach ($hexList as $hex) {
-            $rgbA = $this->hexToRgb($hex);
-            if ($rgbA === null) {
-                continue;
-            }
-
-            $isDuplicate = false;
-            foreach ($result as $existing) {
-                $rgbB = $this->hexToRgb($existing);
-                if ($rgbB === null) {
-                    continue;
-                }
-                $dist = sqrt(
-                    (($rgbA[0] - $rgbB[0]) ** 2) +
-                    (($rgbA[1] - $rgbB[1]) ** 2) +
-                    (($rgbA[2] - $rgbB[2]) ** 2)
-                );
-                if ($dist < $minDistance) {
-                    $isDuplicate = true;
-                    break;
-                }
-            }
-
-            if (!$isDuplicate) {
-                $result[] = $hex;
-                if (count($result) >= $limit) {
-                    break;
-                }
-            }
+    private function runVTracer(
+        string $inputPng,
+        string $outputSvg,
+        int $filterSpeckle,
+        int $colorPrecision,
+        int $cornerThreshold
+    ): bool {
+        if (!function_exists('exec')) {
+            return false;
         }
 
-        return $result;
+        $bin = $this->findVTracerBinary();
+        if ($bin === null) {
+            return false;
+        }
+
+        $cmd = sprintf(
+            '%s --input %s --output %s --colormode color --hierarchical stacked --mode spline --filter_speckle %d --color_precision %d --corner_threshold %d 2>&1',
+            escapeshellcmd($bin),
+            escapeshellarg($inputPng),
+            escapeshellarg($outputSvg),
+            max(0, min(128, $filterSpeckle)),
+            max(1, min(8, $colorPrecision)),
+            max(0, min(180, $cornerThreshold))
+        );
+
+        $output = [];
+        $exitCode = 1;
+        @exec($cmd, $output, $exitCode);
+
+        return $exitCode === 0 && is_file($outputSvg) && filesize($outputSvg) > 0;
     }
 
     /**
-     * @return array{0:int,1:int,2:int}|null
+     * Busca la ruta del ejecutable vtracer en el sistema.
      */
-    private function hexToRgb(string $hex): ?array
+    private function findVTracerBinary(): ?string
     {
-        $clean = ltrim($hex, '#');
-        if (strlen($clean) !== 6) {
-            return null;
-        }
-        return [
-            (int)hexdec(substr($clean, 0, 2)),
-            (int)hexdec(substr($clean, 2, 2)),
-            (int)hexdec(substr($clean, 4, 2)),
+        $candidates = [
+            '/usr/local/bin/vtracer',
+            '/usr/bin/vtracer',
+            'vtracer',
         ];
-    }
 
-    /**
-     * @param list<string> $files
-     */
-    private function cleanupFiles(array $files): void
-    {
-        foreach ($files as $file) {
-            if ($file !== '' && is_file($file)) {
-                @unlink($file);
+        foreach ($candidates as $cand) {
+            if ($cand === 'vtracer') {
+                $which = trim((string)@shell_exec('which vtracer 2>/dev/null'));
+                if ($which !== '' && is_file($which) && is_executable($which)) {
+                    return $which;
+                }
+            } elseif (is_file($cand) && is_executable($cand)) {
+                return $cand;
             }
         }
+
+        return null;
     }
 
     /**
-     * @return array<string, mixed>
+     * Fallback limpio si VTracer no está instalado: envuelve el PNG en un SVG válido.
      */
-    private function errorResponse(string $message): array
+    private function writeFallbackSvg(string $pngPath, string $svgPath, int $w, int $h): void
     {
-        return [
-            'success'            => false,
-            'svg_path'           => null,
-            'svg_content'        => null,
-            'processed_png_path' => null,
-            'palette_hex'        => [],
-            'error'              => $message,
-        ];
+        $data = @file_get_contents($pngPath);
+        if ($data === false) {
+            return;
+        }
+
+        $b64 = base64_encode($data);
+        $svg = <<<SVG
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {$w} {$h}" width="{$w}" height="{$h}">
+  <image href="data:image/png;base64,{$b64}" width="{$w}" height="{$h}" />
+</svg>
+SVG;
+        @file_put_contents($svgPath, $svg);
     }
 }

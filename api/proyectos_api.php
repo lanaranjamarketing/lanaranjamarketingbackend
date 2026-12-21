@@ -226,7 +226,7 @@ if ($method === 'POST' && $action === 'procesar_logo') {
     }
 }
 
-// 5. Embellecer logo con Gemini Image + Análisis de paleta/fuente + Variantes PNG + SVG
+// 5. Embellecer logo con Gemini Image (SIN fallback silencioso) + Análisis de paleta/fuente + Variantes PNG + SVG
 if ($method === 'POST' && $action === 'embellecer_logo') {
     try {
         $input = json_decode((string)file_get_contents('php://input'), true) ?? [];
@@ -273,25 +273,27 @@ if ($method === 'POST' && $action === 'embellecer_logo') {
         $blancoNom       = $slug . '_blanco.png';
         $svgNom          = $slug . '_vector.svg';
 
-        // 5a. Rediseñar / vectorizar visualmente la imagen con Gemini Image
+        // 5a. Rediseñar / vectorizar visualmente la imagen con Gemini Image (SIN fallback silencioso)
         $redesign = $beautifier->redesignLogoImage($srcPng, $redisenadoRaw, trim($apiKey), $customPrompt);
-        $sourceForVariants = $srcPng;
-
-        if ($redesign['ok'] && is_file($redisenadoRaw)) {
-            // Limpiar el fondo blanco de la imagen redibujada por Gemini y generar SVG
-            $clean = $vectorizer->vectorize($redisenadoRaw, $UPLOAD_DIR . $svgNom, $redisenadoSinBg, [
-                'remove_bg'        => true,
-                'bg_tolerance'     => 28,
-                'filter_speckle'   => 4,
-                'color_precision'  => 6,
-                'corner_threshold' => 60,
-            ]);
-            if ($clean['success'] && is_file($redisenadoSinBg)) {
-                $sourceForVariants = $redisenadoSinBg;
-            } else {
-                $sourceForVariants = $redisenadoRaw;
-            }
+        if (!$redesign['ok'] || !is_file($redisenadoRaw)) {
+            responderJSON([
+                'ok'    => false,
+                'error' => 'Gemini Image no pudo rediseñar el logo: ' . ($redesign['error'] ?? 'respuesta vacía'),
+            ], 502);
         }
+
+        // Limpiar el fondo blanco de la imagen recién redibujada por Gemini y generar SVG
+        $clean = $vectorizer->vectorize($redisenadoRaw, $UPLOAD_DIR . $svgNom, $redisenadoSinBg, [
+            'remove_bg'        => true,
+            'bg_tolerance'     => 28,
+            'filter_speckle'   => 4,
+            'color_precision'  => 6,
+            'corner_threshold' => 60,
+        ]);
+
+        $sourceForVariants = ($clean['success'] && is_file($redisenadoSinBg))
+            ? $redisenadoSinBg
+            : $redisenadoRaw;
 
         // 5b. Extraer nombre de marca, paleta de colores y Google Font con Gemini
         $ai = $beautifier->analyzeWithGemini($sourceForVariants, trim($apiKey));
@@ -356,12 +358,11 @@ if ($method === 'POST' && $action === 'embellecer_logo') {
         ]);
 
         responderJSON([
-            'ok'                 => true,
-            'redisenado_con_ia'  => $redesign['ok'],
-            'aviso_rediseno'     => $redesign['ok'] ? null : ($redesign['error'] ?? null),
-            'brand'              => $ai['brand'],
-            'paletas'            => $paletas,
-            'urls'               => $urls,
+            'ok'                => true,
+            'redisenado_con_ia' => true,
+            'brand'             => $ai['brand'],
+            'paletas'           => $paletas,
+            'urls'              => $urls,
         ]);
     } catch (Throwable $e) {
         responderJSON(['error' => 'Error al embellecer logo: ' . $e->getMessage()], 500);
