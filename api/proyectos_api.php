@@ -48,7 +48,8 @@ try {
     responderJSON(['error' => 'Error de conexión a la base de datos: ' . $e->getMessage()], 500);
 }
 
-$UPLOAD_DIR = __DIR__ . '/uploads/logos/';
+// Ruta del volumen persistente en Easypanel: /var/www/html/naranja/uploads
+$UPLOAD_DIR = '/var/www/html/naranja/uploads/logos/';
 if (!is_dir($UPLOAD_DIR)) {
     @mkdir($UPLOAD_DIR, 0775, true);
 }
@@ -173,7 +174,7 @@ if ($method === 'POST' && $action === 'procesar_logo') {
         $svgPath  = $UPLOAD_DIR . $svgName;
 
         if (!@move_uploaded_file((string)$origFile['tmp_name'], $origPath)) {
-            responderJSON(['error' => "No se pudo guardar el archivo en {$UPLOAD_DIR} (revisa permisos)."], 500);
+            responderJSON(['error' => "No se pudo guardar el archivo en {$UPLOAD_DIR} (revisa permisos del volumen)."], 500);
         }
 
         $vectorizer = new LogoVectorizerService();
@@ -252,7 +253,7 @@ if ($method === 'POST' && $action === 'redisenar_logo_ia') {
         $baseFile = basename((string)$proj['logo_procesado_url']);
         $srcPng = $UPLOAD_DIR . $baseFile;
         if (!is_file($srcPng)) {
-            responderJSON(['error' => 'No se encontró el archivo PNG base en el servidor.'], 404);
+            responderJSON(['error' => "No se encontró el archivo PNG base en {$srcPng}. Vuelve a subir el logo base."], 404);
         }
 
         $customPrompt = '';
@@ -269,7 +270,7 @@ if ($method === 'POST' && $action === 'redisenar_logo_ia') {
         $beautifier = new LogoBeautifierService();
         $redesign = $beautifier->redesignLogoImage($srcPng, $redisenadoRaw, trim($apiKey), $customPrompt);
 
-        if (!$redesign['ok'] || !is_file($redisenadoRaw)) {
+        if (!$redesign['ok'] || !is_file($redisenadoRaw) || filesize($redisenadoRaw) === 0) {
             responderJSON([
                 'ok'    => false,
                 'error' => 'Gemini Image no pudo rediseñar el logo: ' . ($redesign['error'] ?? 'respuesta vacía'),
@@ -301,7 +302,7 @@ if ($method === 'POST' && $action === 'generar_variantes_ia') {
 
         $redisenadoRaw = $UPLOAD_DIR . $redisenadoFile;
         if (!is_file($redisenadoRaw)) {
-            responderJSON(['error' => 'No se encontró la imagen generada por IA en el servidor.'], 404);
+            responderJSON(['error' => "No se encontró la imagen generada por IA en {$redisenadoRaw}."], 404);
         }
 
         $apiKey = (string)$pdo->query("SELECT valor FROM configuracion WHERE clave='gemini_api_key'")->fetchColumn();
@@ -344,6 +345,13 @@ if ($method === 'POST' && $action === 'generar_variantes_ia') {
             $ai['brand'],
             $ai['secundario']
         );
+
+        if (!is_file($UPLOAD_DIR . $mejoradoNom) || filesize($UPLOAD_DIR . $mejoradoNom) === 0) {
+            responderJSON([
+                'ok'    => false,
+                'error' => 'No se pudo escribir el PNG mejorado en ' . $UPLOAD_DIR . ' (revisa permisos de escritura y volumen en Easypanel).',
+            ], 500);
+        }
 
         if (!is_file($UPLOAD_DIR . $svgNom)) {
             $vectorizer->vectorize($UPLOAD_DIR . $mejoradoNom, $UPLOAD_DIR . $svgNom, null, [

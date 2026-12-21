@@ -23,15 +23,26 @@ RUN curl -fsSL "https://github.com/visioncortex/vtracer/releases/latest/download
     && rm -rf /tmp/vtracer*
 
 # 4. Habilitar mod_rewrite y headers en Apache
-RUN a2enmod rewrite headers \
+RUN a2enmod rewrite headers alias \
     && echo "ServerName localhost" >> /etc/apache2/apache2.conf
 
 # 5. Copiar los archivos del proyecto PHP
 COPY . /var/www/html/
 
-# 6. Crear estructura de subidas y asignar permisos correctos a Apache
-RUN mkdir -p /var/www/html/uploads/logos /var/www/html/services \
+# 6. Mapear /uploads hacia el volumen persistente /var/www/html/naranja/uploads
+RUN printf '%s\n' \
+    'Alias /uploads /var/www/html/naranja/uploads' \
+    '<Directory /var/www/html/naranja/uploads>' \
+    '    Options -Indexes +FollowSymLinks' \
+    '    AllowOverride All' \
+    '    Require all granted' \
+    '</Directory>' \
+    > /etc/apache2/conf-available/naranja-uploads.conf \
+    && a2enconf naranja-uploads
+
+# 7. Crear estructura de subidas en el volumen persistente y asignar permisos a Apache
+RUN mkdir -p /var/www/html/naranja/uploads/logos /var/www/html/services \
     && chown -R www-data:www-data /var/www/html \
-    && chmod -R 775 /var/www/html/uploads
+    && chmod -R 775 /var/www/html/naranja/uploads
 
 EXPOSE 80
