@@ -75,7 +75,7 @@ class LogoVectorizerService
             $cornerThreshold = isset($options['corner_threshold']) ? max(0, min(180, (int)$options['corner_threshold'])) : 60;
 
             $cmd = sprintf(
-                '%s --input %s --output %s --colormode color --hierarchical stacked --mode spline --filter_speckle %d --color_precision %d --corner_threshold %d 2>&1',
+                '%s --input %s --output %s --mode spline --filter_speckle %d --color_precision %d --corner_threshold %d 2>&1',
                 escapeshellcmd($this->vtracerBin),
                 escapeshellarg($tempPreprocessedPng),
                 escapeshellarg($outputSvgPath),
