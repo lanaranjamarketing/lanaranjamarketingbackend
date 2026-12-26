@@ -258,9 +258,13 @@ if ($method === 'POST' && ($action === 'generar_homepage_opcion' \vert{}\vert{}$
             if (is_array($sec) && !empty($sec)) {$tmp = [];
                 foreach ($sec as$s) {
                     $n = is_array($s) ? ($s['nombre'] ?? '') : (string)$s;
-                    if (trim($n) !== '') $tmp[] = trim($n);
+                    if (trim($n) !== '') {
+                        $tmp[] = trim($n);
+                    }
                 }
-                if (!empty($tmp)) $seccionesArr =$tmp;
+                if (!empty($tmp)) {
+                    $seccionesArr =$tmp;
+                }
             }
         }
         $seccionesTxt = implode(', ',$seccionesArr);
