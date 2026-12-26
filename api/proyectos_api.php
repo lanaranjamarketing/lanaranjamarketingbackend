@@ -5,7 +5,7 @@ ini_set('display_errors', '0');
 ini_set('display_startup_errors', '0');
 error_reporting(0);
 @ini_set('memory_limit', '256M');
-@set_time_limit(60);
+@set_time_limit(120);
 ob_start();
 
 header('Access-Control-Allow-Origin: *');
@@ -129,6 +129,8 @@ if ($method === 'POST' && $action === 'guardar_paso') {
             'vision',
             'historia',
             'quienes_somos',
+            'homepage_opciones_json',
+            'homepage_seleccionada',
             'paso_actual',
             'estado',
             'notas_aprobacion',
@@ -208,6 +210,145 @@ if ($method === 'POST' && $action === 'subir_variante_logo') {
         ]);
     } catch (Throwable $e) {
         responderJSON(['error' => 'Error al subir variante: ' . $e->getMessage()], 500);
+    }
+}
+
+// 5. Generar 3 opciones de Homepage HTML con Gemini API
+if ($method === 'POST' && $action === 'generar_homepages') {
+    try {
+        $input = json_decode((string)file_get_contents('php://input'), true) ?? [];
+        $id = (int)($input['id'] ?? 0);
+        if ($id <= 0) {
+            responderJSON(['error' => 'ID de proyecto inválido'], 400);
+        }
+
+        $apiKey = getenv('GEMINI_API_KEY') ?: '';
+        if ($apiKey === '') {
+            responderJSON(['error' => 'Falta configurar GEMINI_API_KEY en el servidor (Easypanel).'], 500);
+        }
+
+        $stmt = $pdo->prepare("SELECT * FROM proyectos WHERE id = ? LIMIT 1");
+        $stmt->execute([$id]);
+        $p = $stmt->fetch();
+        if (!$p) {
+            responderJSON(['error' => 'Proyecto no encontrado'], 404);
+        }
+
+        $dominio = $p['dominio'] ?: 'miempresa.com';
+        $rubro = $p['rubro'] ?: 'Servicios profesionales';
+        $descripcion = $p['descripcion_negocio'] ?: '';
+        $font = $p['google_font'] ?: 'Inter';
+        $mision = $p['mision'] ?: '';
+        $vision = $p['vision'] ?: '';
+        $historia = $p['historia'] ?: '';
+        $quienes = $p['quienes_somos'] ?: '';
+        $logoUrl = $p['logo_web_url'] ?: ($p['logo_mejorado_url'] ?: ($p['logo_original_url'] ?: ''));
+
+        $paletaTxt = '#F97316 (primario), #1D1D1F (secundario), #F59E0B (acento), #F5F5F7 (fondo)';
+        if (!empty($p['paletas_colores_json'])) {
+            $pal = json_decode((string)$p['paletas_colores_json'], true);
+            if (is_array($pal) && !empty($pal[0])) {
+                $m = $pal[0];
+                $paletaTxt = sprintf(
+                    'Primario: %s, Secundario: %s, Acento: %s, Fondo: %s',
+                    $m['primario'] ?? '#F97316',
+                    $m['secundario'] ?? '#1D1D1F',
+                    $m['acento'] ?? '#F59E0B',
+                    $m['fondo'] ?? '#F5F5F7'
+                );
+            }
+        }
+
+        $seccionesArr = ['Home', 'Contacto'];
+        if (!empty($p['secciones_json'])) {
+            $sec = json_decode((string)$p['secciones_json'], true);
+            if (is_array($sec) && !empty($sec)) {
+                $tmp = [];
+                foreach ($sec as $s) {
+                    $n = is_array($s) ? ($s['nombre'] ?? '') : (string)$s;
+                    if (trim($n) !== '') $tmp[] = trim($n);
+                }
+                if (!empty($tmp)) $seccionesArr = $tmp;
+            }
+        }
+        $seccionesTxt = implode(', ', $seccionesArr);
+
+        $prompt = "Eres un diseñador web senior UI/UX y desarrollador frontend experto.
+Genera EXACTAMENTE 3 opciones COMPLETAS y visualmente DISTINTAS de Homepage (HTML5 + CSS interno en <style>, totalmente responsive para escritorio y mobile) para la siguiente marca:
+
+- Dominio / Marca: {$dominio}
+- Rubro: {$rubro}
+- Descripción del negocio: {$descripcion}
+- Logo URL (úsalo en el header con <img> y fallback de texto si no carga): {$logoUrl}
+- Paleta de colores OBLIGATORIA: {$paletaTxt}
+- Tipografía Google Fonts: {$font} (incluye el <link> de Google Fonts)
+- Menú de navegación / Secciones: {$seccionesTxt}
+- Misión: {$mision}
+- Visión: {$vision}
+- Historia: {$historia}
+- Quiénes somos: {$quienes}
+
+Requisitos de diseño:
+1. Cada opción debe tener un estilo diferente:
+   - Opción 1: Moderna & Corporativa (limpia, profesional, hero dividido).
+   - Opción 2: Editorial & Sofisticada (tipografía protagonista, bloques amplios, contraste elegante).
+   - Opción 3: Dinámica & Conversión (hero de alto impacto, tarjetas con sombras suaves, CTAs claros).
+2. Cada HTML debe ser 100% autocontenido (<!DOCTYPE html><html>...</html>), sin depender de JS externo.
+3. Devuelve UNICAMENTE un JSON válido con esta estructura exacta (sin texto adicional ni markdown):
+{
+  \"opciones\": [
+    { \"id\": 1, \"titulo\": \"Moderna & Corporativa\", \"descripcion\": \"Breve descripción\", \"html\": \"<!DOCTYPE html>...\" },
+    { \"id\": 2, \"titulo\": \"Editorial & Sofisticada\", \"descripcion\": \"Breve descripción\", \"html\": \"<!DOCTYPE html>...\" },
+    { \"id\": 3, \"titulo\": \"Dinámica & Conversión\", \"descripcion\": \"Breve descripción\", \"html\": \"<!DOCTYPE html>...\" }
+  ]
+}";
+
+        $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={$apiKey}";
+        $payload = json_encode([
+            'contents' => [
+                ['parts' => [['text' => $prompt]]]
+            ],
+            'generationConfig' => [
+                'temperature' => 0.7,
+                'responseMimeType' => 'application/json',
+            ]
+        ], JSON_UNESCAPED_UNICODE);
+
+        $ch = curl_init($endpoint);
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+            CURLOPT_POSTFIELDS => $payload,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 90,
+        ]);
+        $resp = curl_exec($ch);
+        $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $curlErr = curl_error($ch);
+        curl_close($ch);
+
+        if ($curlErr || $httpCode >= 400 || !$resp) {
+            responderJSON(['error' => "Error al llamar a Gemini API (HTTP {$httpCode}): {$curlErr} {$resp}"], 500);
+        }
+
+        $gemData = json_decode($resp, true);
+        $rawText = $gemData['candidates'][0]['content']['parts'][0]['text'] ?? '';
+        $parsed = json_decode($rawText, true);
+
+        if (!is_array($parsed) || empty($parsed['opciones']) || !is_array($parsed['opciones'])) {
+            responderJSON(['error' => 'La respuesta de Gemini no tuvo el formato JSON esperado.'], 500);
+        }
+
+        $opcionesJson = json_encode($parsed['opciones'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $pdo->prepare("UPDATE proyectos SET homepage_opciones_json = ? WHERE id = ?")
+            ->execute([$opcionesJson, $id]);
+
+        responderJSON([
+            'ok' => true,
+            'opciones' => $parsed['opciones'],
+        ]);
+    } catch (Throwable $e) {
+        responderJSON(['error' => 'Error al generar homepages: ' . $e->getMessage()], 500);
     }
 }
 
