@@ -56,7 +56,7 @@ $hostUrl  =$scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'nuevoproyecto-naranjabac
 $method  = (string)$_SERVER['REQUEST_METHOD'];$action  = (string)($_GET['action'] ?? '');$idParam = isset($_GET['id']) ? (int)$_GET['id'] : 0;
 
 // 1. Listar proyectos
-if ($method === 'GET' && ($action === '' ||$action === 'listar')) {
+if ($method === 'GET' && ($action === '' \vert{}\vert{}$action === 'listar')) {
     try {
         $stmt =$pdo->query("
             SELECT p.*,
@@ -163,7 +163,7 @@ if ($method === 'POST' &&$action === 'subir_variante_logo') {
             'svg'      => ['col' => 'logo_svg_url',      'exts' => ['svg'],                        'suffix' => 'vector'],
         ];
 
-        if ($id <= 0 || !isset($mapaTipos[$tipo]) || empty($_FILES['archivo']['tmp_name'])) {
+        if ($id <= 0 \vert{}\vert{} !isset($mapaTipos[$tipo]) \vert{}\vert{} empty($_FILES['archivo']['tmp_name'])) {
             responderJSON(['error' => 'ID, tipo válido y archivo son requeridos.'], 400);
         }
 
@@ -206,7 +206,7 @@ if ($method === 'POST' &&$action === 'subir_variante_logo') {
 }
 
 // 5. Generar 1 opción de Homepage HTML con Gemini API (1, 2 o 3 por separado)
-if ($method === 'POST' && ($action === 'generar_homepage_opcion' ||$action === 'generar_homepages')) {
+if ($method === 'POST' && ($action === 'generar_homepage_opcion' \vert{}\vert{}$action === 'generar_homepages')) {
     try {
         $input = json_decode((string)file_get_contents('php://input'), true) ?? [];
         $id = (int)($input['id'] ?? 0);
@@ -321,20 +321,21 @@ Reglas:
             ]
         ], JSON_UNESCAPED_UNICODE);
 
-        $modelos = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+        $modelos = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash'];
         $resp = false;
         $httpCode = 0;
         $curlErr = '';
 
         foreach ($modelos as $modelo) {
-            $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$modelo}:generateContent?key={$apiKey}";
+            $endpoint = "[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){$modelo}:generateContent?key={$apiKey}";
             $ch = curl_init($endpoint);
             curl_setopt_array($ch, [
                 CURLOPT_POST => true,
                 CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
                 CURLOPT_POSTFIELDS => $payload,
                 CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_TIMEOUT => 60,
+                CURLOPT_CONNECTTIMEOUT => 10,
+                CURLOPT_TIMEOUT => 35,
             ]);
             $resp = curl_exec($ch);
             $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -344,9 +345,10 @@ Reglas:
             if (!$curlErr && $httpCode >= 200 && $httpCode < 300 && $resp) {
                 break;
             }
-            if ($httpCode !== 503 && $httpCode !== 429 && $httpCode !== 404) {
-                break;
+            if ($curlErr !== '' || $httpCode === 503 || $httpCode === 429 || $httpCode === 404) {
+                continue;
             }
+            break;
         }
 
         if ($curlErr || $httpCode >= 400 || !$resp) {
