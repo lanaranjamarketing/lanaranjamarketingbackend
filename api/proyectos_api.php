@@ -303,40 +303,69 @@ Requisitos de diseño:
   ]
 }";
 
-        $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={$apiKey}";
         $payload = json_encode([
             'contents' => [
                 ['parts' => [['text' => $prompt]]]
             ],
             'generationConfig' => [
                 'temperature' => 0.7,
+                'maxOutputTokens' => 16384,
                 'responseMimeType' => 'application/json',
             ]
         ], JSON_UNESCAPED_UNICODE);
 
-        $ch = curl_init($endpoint);
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-            CURLOPT_POSTFIELDS => $payload,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 90,
-        ]);
-        $resp = curl_exec($ch);
-        $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $curlErr = curl_error($ch);
-        curl_close($ch);
+        $modelos = ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+        $resp = false;
+        $httpCode = 0;
+        $curlErr = '';
+
+        foreach ($modelos as $modelo) {
+            $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$modelo}:generateContent?key={$apiKey}";
+            $ch = curl_init($endpoint);
+            curl_setopt_array($ch, [
+                CURLOPT_POST => true,
+                CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+                CURLOPT_POSTFIELDS => $payload,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT => 120,
+            ]);
+            $resp = curl_exec($ch);
+            $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $curlErr = curl_error($ch);
+            curl_close($ch);
+
+            if (!$curlErr && $httpCode >= 200 && $httpCode < 300 && $resp) {
+                break;
+            }
+            if ($httpCode !== 503 && $httpCode !== 429 && $httpCode !== 404) {
+                break;
+            }
+        }
 
         if ($curlErr || $httpCode >= 400 || !$resp) {
             responderJSON(['error' => "Error al llamar a Gemini API (HTTP {$httpCode}): {$curlErr} {$resp}"], 500);
         }
 
         $gemData = json_decode($resp, true);
-        $rawText = $gemData['candidates'][0]['content']['parts'][0]['text'] ?? '';
+        $rawText = trim((string)($gemData['candidates'][0]['content']['parts'][0]['text'] ?? ''));
+
+        // Limpiar posibles bloques ```json ... ```
+        $rawText = preg_replace('/^```(?:json)?\s*/i', '', $rawText);$rawText = preg_replace('/\s*```$/', '', $rawText);
+        $rawText = trim((string)$rawText);
+
         $parsed = json_decode($rawText, true);
 
+        // Fallback: extraer desde la primera '{' hasta la última '}'
+        if (!is_array($parsed) && preg_match('/\{[\s\S]*\}/', $rawText, $m)) {
+            $parsed = json_decode($m[0], true);
+        }
+
         if (!is_array($parsed) || empty($parsed['opciones']) || !is_array($parsed['opciones'])) {
-            responderJSON(['error' => 'La respuesta de Gemini no tuvo el formato JSON esperado.'], 500);
+            responderJSON([
+                'error' => 'La respuesta de Gemini no tuvo el formato JSON esperado.',
+                'detalle_json' => json_last_error_msg(),
+                'preview' => substr($rawText, 0, 300),
+            ], 500);
         }
 
         $opcionesJson = json_encode($parsed['opciones'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
