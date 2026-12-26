@@ -303,7 +303,7 @@ Requisitos de diseño:
   ]
 }";
 
-        $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={$apiKey}";
+        $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={$apiKey}";
         $payload = json_encode([
             'contents' => [
                 ['parts' => [['text' => $prompt]]]
