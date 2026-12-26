@@ -56,7 +56,7 @@ $hostUrl  =$scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'nuevoproyecto-naranjabac
 $method  = (string)$_SERVER['REQUEST_METHOD'];$action  = (string)($_GET['action'] ?? '');$idParam = isset($_GET['id']) ? (int)$_GET['id'] : 0;
 
 // 1. Listar proyectos
-if ($method === 'GET' && ($action === '' \vert{}\vert{}$action === 'listar')) {
+if ($method === 'GET' && ($action === '' ||$action === 'listar')) {
     try {
         $stmt =$pdo->query("
             SELECT p.*,
@@ -163,7 +163,7 @@ if ($method === 'POST' &&$action === 'subir_variante_logo') {
             'svg'      => ['col' => 'logo_svg_url',      'exts' => ['svg'],                        'suffix' => 'vector'],
         ];
 
-        if ($id <= 0 \vert{}\vert{} !isset($mapaTipos[$tipo]) \vert{}\vert{} empty($_FILES['archivo']['tmp_name'])) {
+        if ($id <= 0 || !isset($mapaTipos[$tipo]) || empty($_FILES['archivo']['tmp_name'])) {
             responderJSON(['error' => 'ID, tipo válido y archivo son requeridos.'], 400);
         }
 
@@ -206,7 +206,7 @@ if ($method === 'POST' &&$action === 'subir_variante_logo') {
 }
 
 // 5. Generar 1 opción de Homepage HTML con Gemini API (1, 2 o 3 por separado)
-if ($method === 'POST' && ($action === 'generar_homepage_opcion' \vert{}\vert{}$action === 'generar_homepages')) {
+if ($method === 'POST' && ($action === 'generar_homepage_opcion' ||$action === 'generar_homepages')) {
     try {
         $input = json_decode((string)file_get_contents('php://input'), true) ?? [];
         $id = (int)($input['id'] ?? 0);
