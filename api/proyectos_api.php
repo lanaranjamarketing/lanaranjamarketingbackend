@@ -327,7 +327,7 @@ Reglas:
         $curlErr = '';
 
         foreach ($modelos as $modelo) {
-            $endpoint = "[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/){$modelo}:generateContent?key={$apiKey}";
+            $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$modelo}:generateContent?key={$apiKey}";
             $ch = curl_init($endpoint);
             curl_setopt_array($ch, [
                 CURLOPT_POST => true,
